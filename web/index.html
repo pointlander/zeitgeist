@@ -14,7 +14,7 @@
     <p class="kicker">n-body · pagerank</p>
     <h1>Zeitgeist</h1>
   </header>
-  <p class="lede">Circles move under gravity and bounce off one another. They are the nodes of a complete graph. The weight of an edge is the time since that pair last collided, and the mass of a circle is its PageRank.</p>
+  <p class="lede">Gaussians move under gravity. At each center, the other Gaussians are sampled, and a collision happens when that sample falls under a random draw of the Gaussian there. The kick is proportional to the sample. The mass of each Gaussian is its PageRank.</p>
   <p class="formula">
     <span>m<sub>i</sub> = PageRank(W)<sub>i</sub></span>
     <span>W<sub>ij</sub> = t − t<sub>ij</sub></span>
@@ -54,7 +54,7 @@
     <div id="spectrum"></div>
   </div>
 
-  <p id="inspect" class="inspect">Drag inside the ring to attract. Shift-drag to repel. Click a circle to read its edges.</p>
+  <p id="inspect" class="inspect">Drag inside the ring to attract. Shift-drag to repel. Click a gaussian to read its edges.</p>
   <p class="keys"><span id="link">connecting…</span></p>
   <p class="keys">space pause · r reset · e edges · t trails</p>
 </aside>

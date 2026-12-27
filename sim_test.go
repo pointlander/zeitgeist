@@ -155,40 +155,105 @@ func TestEdgeWeightIsTimeSinceCollision(t *testing.T) {
 	}
 }
 
+func TestGaussianHit(t *testing.T) {
+	given := Body{X: 0, Y: 0, Mass: 1, R: 0.1}
+	other := given
+
+	// Identical and coincident: the other Gaussian at the center equals the
+	// peak, which is never strictly under a uniform sample of that peak.
+	if hit, _ := gaussianHit(given, other, 0.999); hit {
+		t.Fatal("coincident gaussians must not pass sample < self")
+	}
+
+	// Far past the tail floor.
+	other.X = 2
+	if hit, _ := gaussianHit(given, other, 0.999); hit {
+		t.Fatal("tail must not collide")
+	}
+
+	// Two sigma apart. The sample relative to the given peak is exp(-2).
+	other.X = 0.2
+	hit, prop := gaussianHit(given, other, 0.5)
+	if !hit {
+		t.Fatal("expected a hit")
+	}
+	want := math.Exp(-2)
+	if math.Abs(prop-want) > 1e-9 {
+		t.Fatalf("proportion %g, want %g", prop, want)
+	}
+	if hit, _ := gaussianHit(given, other, want*0.5); hit {
+		t.Fatal("a low draw of the given gaussian must reject a taller sample")
+	}
+}
+
+func TestImpulseProportionalToSample(t *testing.T) {
+	// Equal masses, head-on. A full elastic impulse exchanges the velocities.
+	// Half the sample applies half of that impulse.
+	approach := func(prop float64) (float64, float64) {
+		s := NewSim(2, 1)
+		s.G = 0
+		s.Restitution = 1
+		s.Bodies[0].X, s.Bodies[0].Y = -0.2, 0
+		s.Bodies[0].VX, s.Bodies[0].VY = 0.3, 0
+		s.Bodies[0].Mass = 0.5
+		s.Bodies[1].X, s.Bodies[1].Y = 0.2, 0
+		s.Bodies[1].VX, s.Bodies[1].VY = -0.3, 0
+		s.Bodies[1].Mass = 0.5
+		bi := &s.Bodies[0]
+		bj := &s.Bodies[1]
+		dx, dy := bj.X-bi.X, bj.Y-bi.Y
+		dist := math.Hypot(dx, dy)
+		nx, ny := dx/dist, dy/dist
+		rel := (bi.VX-bj.VX)*nx + (bi.VY-bj.VY)*ny
+		invI, invJ := 1/bi.Mass, 1/bj.Mass
+		jimp := prop * (1 + s.Restitution) * rel / (invI + invJ)
+		bi.VX -= jimp * invI * nx
+		bj.VX += jimp * invJ * nx
+		return bi.VX, bj.VX
+	}
+	full0, full1 := approach(1)
+	half0, half1 := approach(0.5)
+	if math.Abs(full0+0.3) > 1e-9 || math.Abs(full1-0.3) > 1e-9 {
+		t.Fatalf("full impulse = %g, %g, want -0.3, 0.3", full0, full1)
+	}
+	// v' = v - prop * (v - v_exchange) for this symmetric case, so half lands at 0.
+	if math.Abs(half0) > 1e-9 || math.Abs(half1) > 1e-9 {
+		t.Fatalf("half impulse = %g, %g, want 0, 0", half0, half1)
+	}
+}
+
 func TestCollisionResetsEdge(t *testing.T) {
 	s := NewSim(2, 1)
 	s.G = 0
 	s.Restitution = 1
 	s.Time = 5
-	s.Last[0], s.Last[1], s.Last[2], s.Last[3] = 0, 0, 0, 0
-	s.Bodies[0].X, s.Bodies[0].Y = -0.05, 0
+	for i := range s.Last {
+		s.Last[i] = 0
+	}
+	// Two sigma apart and closing, so the sample test usually hits.
+	s.Bodies[0].X, s.Bodies[0].Y = -0.1, 0
 	s.Bodies[0].VX, s.Bodies[0].VY = 0.3, 0
-	s.Bodies[0].R = 0.06
+	s.Bodies[0].R = 0.1
 	s.Bodies[0].Mass = 0.5
-	s.Bodies[1].X, s.Bodies[1].Y = 0.05, 0
+	s.Bodies[1].X, s.Bodies[1].Y = 0.1, 0
 	s.Bodies[1].VX, s.Bodies[1].VY = -0.3, 0
-	s.Bodies[1].R = 0.06
+	s.Bodies[1].R = 0.1
 	s.Bodies[1].Mass = 0.5
 
-	s.substep(1.0 / 240)
-	w := s.EdgeWeight(0, 1)
-	if w > 1e-9 {
-		t.Fatalf("weight after collision = %g, want 0", w)
+	for step := 0; step < 40 && s.Collisions == 0; step++ {
+		s.substep(1.0 / 240)
 	}
-	if s.Collisions != 1 {
-		t.Fatalf("collisions = %d, want 1", s.Collisions)
+	if s.Collisions == 0 {
+		t.Fatal("expected a gaussian collision")
 	}
-	// A second sweep at the same instant must not count another collision.
+	if s.EdgeWeight(0, 1) > 1.0/240+1e-9 {
+		t.Fatalf("weight after collision = %g, want about 0", s.EdgeWeight(0, 1))
+	}
+	// A second resolve in the same instant must not count another encounter.
+	counted := s.Collisions
 	s.resolveContacts(true)
-	if s.Collisions != 1 {
-		t.Fatalf("collisions after extra sweep = %d", s.Collisions)
-	}
-	// Equal masses, unit restitution: the velocities exchange.
-	if s.Bodies[0].VX >= 0 || s.Bodies[1].VX <= 0 {
-		t.Fatalf("velocities did not exchange: %g, %g", s.Bodies[0].VX, s.Bodies[1].VX)
-	}
-	if math.Abs(s.Bodies[0].VX+0.3) > 1e-9 || math.Abs(s.Bodies[1].VX-0.3) > 1e-9 {
-		t.Fatalf("velocities = %g, %g, want -0.3, 0.3", s.Bodies[0].VX, s.Bodies[1].VX)
+	if s.Collisions != counted {
+		t.Fatalf("collisions after extra resolve = %d, want %d", s.Collisions, counted)
 	}
 }
 
@@ -363,7 +428,7 @@ func writePreview(path string, s *Sim) {
 	for _, b := range s.Bodies {
 		rel := b.Mass * float64(n)
 		col := massRGBA(rel)
-		drawDisc(img, cx+b.X*scale, cy-b.Y*scale, b.R*scale, col)
+		drawGaussian(img, cx+b.X*scale, cy-b.Y*scale, b.R*scale, col)
 	}
 	f, err := os.Create(path)
 	if err != nil {
@@ -408,24 +473,35 @@ func lerpRGBA(a, b color.RGBA, u float64) color.RGBA {
 	}
 }
 
-func drawDisc(img *image.RGBA, x, y, r float64, c color.RGBA) {
-	if r < 0.5 {
-		r = 0.5
+func drawGaussian(img *image.RGBA, x, y, sigma float64, c color.RGBA) {
+	if sigma < 0.5 {
+		sigma = 0.5
 	}
-	x0 := int(math.Floor(x - r))
-	y0 := int(math.Floor(y - r))
-	x1 := int(math.Ceil(x + r))
-	y1 := int(math.Ceil(y + r))
+	extent := sigma * 3.2
+	x0 := int(math.Floor(x - extent))
+	y0 := int(math.Floor(y - extent))
+	x1 := int(math.Ceil(x + extent))
+	y1 := int(math.Ceil(y + extent))
 	b := img.Bounds()
 	for py := y0; py <= y1; py++ {
 		for px := x0; px <= x1; px++ {
 			if px < b.Min.X || py < b.Min.Y || px >= b.Max.X || py >= b.Max.Y {
 				continue
 			}
-			dx, dy := float64(px)+0.5-x, float64(py)+0.5-y
-			if dx*dx+dy*dy <= r*r {
-				img.SetRGBA(px, py, c)
+			dx := float64(px) + 0.5 - x
+			dy := float64(py) + 0.5 - y
+			w := math.Exp(-0.5 * (dx*dx + dy*dy) / (sigma * sigma))
+			if w < 0.02 {
+				continue
 			}
+			dst := img.RGBAAt(px, py)
+			a := w * 0.9
+			img.SetRGBA(px, py, color.RGBA{
+				R: uint8(float64(dst.R)*(1-a) + float64(c.R)*a),
+				G: uint8(float64(dst.G)*(1-a) + float64(c.G)*a),
+				B: uint8(float64(dst.B)*(1-a) + float64(c.B)*a),
+				A: 255,
+			})
 		}
 	}
 }

@@ -101,7 +101,9 @@ function noteCollisions(next) {
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       const k = tri(n, i, j);
-      if (next.last[k] > prevLast[k] + 1e-6) {
+      const prevAge = prevT - prevLast[k];
+      const age = next.t - next.last[k];
+      if (prevAge > 0.08 && age < prevAge * 0.5) {
         const a = next.bodies[i];
         const b = next.bodies[j];
         const dx = b.x - a.x;
@@ -232,7 +234,7 @@ function paintStats() {
 function paintInspect() {
   const i = selected >= 0 ? selected : hover;
   if (i < 0 || !state || !state.bodies[i]) {
-    ui.inspect.textContent = "Drag inside the ring to attract. Shift-drag to repel. Click a circle to read its edges.";
+    ui.inspect.textContent = "Drag inside the ring to attract. Shift-drag to repel. Click a gaussian to read its edges.";
     return;
   }
   const b = state.bodies[i];
@@ -358,11 +360,11 @@ function screenToWorld(sx, sy) {
 function nearest(wx, wy) {
   if (!state) return -1;
   let best = -1;
-  let bestD = 0.06;
+  let bestD = 0.08;
   for (let i = 0; i < state.n; i++) {
     const b = state.bodies[i];
     const d = Math.hypot(b.x - wx, b.y - wy);
-    const reach = Math.max(b.r, bestD);
+    const reach = Math.max(2.2 * b.r, bestD);
     if (d <= reach && (best < 0 || d < bestD)) {
       best = i;
       bestD = d;
@@ -455,8 +457,7 @@ function draw() {
     if (showTrails) drawTrails();
     if (showEdges) drawEdges();
     drawFlashes();
-    drawGlows();
-    drawBodies();
+    drawGaussians();
   }
   if (window.__err) {
     ctx.font = `${14 * cam.dpr}px sans-serif`;
@@ -537,46 +538,37 @@ function drawFlashes() {
   }
 }
 
-function drawGlows() {
+function drawGaussians() {
+  const order = state.bodies.map((_, i) => i).sort((a, b) => state.bodies[a].m - state.bodies[b].m);
   ctx.globalCompositeOperation = "lighter";
-  const order = state.bodies.map((_, i) => i);
   for (const i of order) {
     const b = state.bodies[i];
     const [sx, sy] = worldToScreen(b.x, b.y);
-    const rad = Math.max(1.5, b.r * cam.scale * cam.dpr);
+    const sigma = Math.max(1.5, b.r * cam.scale * cam.dpr);
+    const extent = sigma * 3.2;
     const col = massColor(b.m * state.n);
-    const g = ctx.createRadialGradient(sx, sy, rad * 0.4, sx, sy, rad * 3.3);
-    g.addColorStop(0, rgba(col, 0.45));
-    g.addColorStop(0.45, rgba(col, 0.08));
-    g.addColorStop(1, rgba(col, 0));
+    const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, extent);
+    const sigmas = [0, 0.45, 0.9, 1.4, 2.0, 2.6, 3.2];
+    for (const s of sigmas) {
+      g.addColorStop(s / 3.2, rgba(col, 0.72 * Math.exp(-0.5 * s * s)));
+    }
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(sx, sy, rad * 3.3, 0, TAU);
+    ctx.arc(sx, sy, extent, 0, TAU);
     ctx.fill();
   }
   ctx.globalCompositeOperation = "source-over";
-}
-
-function drawBodies() {
-  const order = state.bodies.map((_, i) => i).sort((a, b) => state.bodies[a].m - state.bodies[b].m);
   for (const i of order) {
     const b = state.bodies[i];
     const [sx, sy] = worldToScreen(b.x, b.y);
-    const rad = Math.max(1.5, b.r * cam.scale * cam.dpr);
-    const col = massColor(b.m * state.n);
-    const g = ctx.createRadialGradient(sx - rad * 0.34, sy - rad * 0.38, rad * 0.08, sx, sy, rad);
-    g.addColorStop(0, "rgba(255,255,255,0.95)");
-    g.addColorStop(0.16, rgba(mix(col, [255, 255, 255], 0.55), 1));
-    g.addColorStop(0.58, rgba(col, 1));
-    g.addColorStop(1, rgba(mix(col, [8, 10, 16], 0.55), 1));
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(sx, sy, rad, 0, TAU);
-    ctx.fill();
-    ctx.lineWidth = Math.max(1, rad * 0.045);
-    ctx.strokeStyle = i === selected ? "rgba(255,255,255,0.9)" : "rgba(255,255,255,0.28)";
-    ctx.stroke();
-
+    const sigma = Math.max(1.5, b.r * cam.scale * cam.dpr);
+    if (i === selected) {
+      ctx.beginPath();
+      ctx.arc(sx, sy, sigma, 0, TAU);
+      ctx.strokeStyle = "rgba(255,255,255,0.9)";
+      ctx.lineWidth = Math.max(1, cam.dpr);
+      ctx.stroke();
+    }
     const sp = Math.hypot(b.vx, b.vy);
     if (sp > 0.01) {
       const [ex, ey] = worldToScreen(b.x + b.vx * 0.28, b.y + b.vy * 0.28);
