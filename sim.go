@@ -46,9 +46,10 @@ const (
 // is evaluated at that center. The given Gaussian is sampled with the random
 // number generator: a point drawn from a 2D isotropic Gaussian lands at a
 // height uniformly distributed from 0 to the peak, so the sample is peak
-// times a uniform draw. If the other Gaussian's value is under that sample
-// and above the tail floor, the pair collides. The impulse is the elastic
-// approach impulse scaled by that sample as a fraction of the given peak.
+// times a uniform draw. If the other Gaussian's value clears that draw and
+// sits above the tail floor, the pair collides. A closer pair is taller at
+// the center, so it clears the draw more often. The impulse is the elastic
+// approach impulse scaled by that overlap as a fraction of the given peak.
 type Sim struct {
 	Bodies      []Body
 	Last        []float64 // Last[i*n+j] = time of the latest collision
@@ -138,9 +139,10 @@ func (b Body) Eval(x, y float64) float64 {
 	return b.Peak() * math.Exp(-(dx*dx+dy*dy)/(2*s2))
 }
 
-// gaussianHit reports whether other, evaluated at the center of given, falls
-// under a uniform sample of given. selfU is in [0, 1). proportion is that
-// sample divided by the given peak, which is how hard the collision pushes.
+// gaussianHit reports whether other, evaluated at the center of given, clears
+// a uniform sample of given. selfU is in [0, 1). A taller overlap clears the
+// draw more often, so a closer pair collides more often. proportion is that
+// overlap divided by the given peak, which is how hard the collision pushes.
 func gaussianHit(given, other Body, selfU float64) (hit bool, proportion float64) {
 	peak := given.Peak()
 	if peak <= 0 || other.Mass <= 0 || other.R <= 0 {
@@ -148,7 +150,7 @@ func gaussianHit(given, other Body, selfU float64) (hit bool, proportion float64
 	}
 	sample := other.Eval(given.X, given.Y)
 	self := peak * selfU
-	if sample < gaussianTail*peak || sample >= self {
+	if sample < gaussianTail*peak || sample <= self {
 		return false, 0
 	}
 	return true, sample / peak

@@ -183,30 +183,52 @@ func TestGaussianHit(t *testing.T) {
 	given := Body{X: 0, Y: 0, Mass: 1, R: 0.1}
 	other := given
 
-	// Identical and coincident: the other Gaussian at the center equals the
-	// peak, which is never strictly under a uniform sample of that peak.
-	if hit, _ := gaussianHit(given, other, 0.999); hit {
-		t.Fatal("coincident gaussians must not pass sample < self")
+	// Identical and coincident: the overlap equals the peak, which clears
+	// any uniform draw strictly below that peak.
+	hit, prop := gaussianHit(given, other, 0.999)
+	if !hit || math.Abs(prop-1) > 1e-9 {
+		t.Fatalf("coincident hit=%v prop=%g", hit, prop)
 	}
 
-	// Far past the tail floor.
+	// Far past the tail floor, even with the lowest draw.
 	other.X = 2
-	if hit, _ := gaussianHit(given, other, 0.999); hit {
+	if hit, _ := gaussianHit(given, other, 0); hit {
 		t.Fatal("tail must not collide")
 	}
 
-	// Two sigma apart. The sample relative to the given peak is exp(-2).
+	// Two sigma apart. The overlap relative to the given peak is exp(-2).
 	other.X = 0.2
-	hit, prop := gaussianHit(given, other, 0.5)
-	if !hit {
-		t.Fatal("expected a hit")
-	}
 	want := math.Exp(-2)
+	hit, prop = gaussianHit(given, other, want*0.5)
+	if !hit {
+		t.Fatal("expected a hit when the overlap clears the draw")
+	}
 	if math.Abs(prop-want) > 1e-9 {
 		t.Fatalf("proportion %g, want %g", prop, want)
 	}
-	if hit, _ := gaussianHit(given, other, want*0.5); hit {
-		t.Fatal("a low draw of the given gaussian must reject a taller sample")
+	if hit, _ := gaussianHit(given, other, 0.5); hit {
+		t.Fatal("a draw above the overlap must reject it")
+	}
+}
+
+func TestCloserPairCollidesMoreOften(t *testing.T) {
+	given := Body{Mass: 1, R: 0.2}
+	near, far := given, given
+	near.X = 0.1
+	far.X = 0.6
+	var nearHits, farHits int
+	const n = 2000
+	for i := 0; i < n; i++ {
+		u := (float64(i) + 0.5) / float64(n)
+		if hit, _ := gaussianHit(given, near, u); hit {
+			nearHits++
+		}
+		if hit, _ := gaussianHit(given, far, u); hit {
+			farHits++
+		}
+	}
+	if nearHits <= farHits {
+		t.Fatalf("near hits %d, far hits %d", nearHits, farHits)
 	}
 }
 
@@ -254,7 +276,8 @@ func TestCollisionResetsEdge(t *testing.T) {
 	for i := range s.Last {
 		s.Last[i] = 0
 	}
-	// Two sigma apart and closing, so the sample test usually hits.
+	// Two sigma apart and closing. The overlap grows as they meet, so the
+	// sample test starts to hit.
 	s.Bodies[0].X, s.Bodies[0].Y = -0.1, 0
 	s.Bodies[0].VX, s.Bodies[0].VY = 0.3, 0
 	s.Bodies[0].R = 0.1

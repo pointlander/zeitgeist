@@ -12,7 +12,7 @@ lengthᵢⱼ = a + b Wᵢⱼ
 
 The space is that triangulation. Distances come from the time weights and are embedded in the disk: a long-quiet pair sits far apart, a just-collided pair sits close, and the drawn mesh is the Delaunay triangulation of the embedding. Tension is how quickly the bodies move there.
 
-For each Gaussian, every other Gaussian is evaluated at its center. The Gaussian itself is sampled with a random number generator: a draw from a 2D isotropic Gaussian is uniformly distributed in height from zero up to the peak. If the other value falls under that sample, and out of the far tail, the pair collides. The impulse is proportional to the sample, and that link's length drops.
+For each Gaussian, every other Gaussian is evaluated at its center. The Gaussian itself is sampled with a random number generator: a draw from a 2D isotropic Gaussian is uniformly distributed in height from zero up to the peak. If the other value clears that draw, and sits out of the far tail, the pair collides. A closer pair is taller at the center, so it clears the draw more often. The impulse is proportional to the sample, and that link's length drops.
 
 A long-quiet pair keeps a heavy edge, which feeds rank toward its endpoints and stretches the mesh. A collision spends that history.
 
