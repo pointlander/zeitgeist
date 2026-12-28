@@ -1,17 +1,20 @@
 # Zeitgeist
 
-A two-dimensional n-body simulation. The bodies are Gaussians and the nodes of a complete graph. The weight of an edge is the time since that pair last collided, and the mass of each Gaussian is its PageRank.
+Gaussians in a triangulation. The weight of a link is the time since that pair last collided, and the mass of each Gaussian is its PageRank. Positions follow those weights: a long-quiet link is a long distance, a just-collided link stays the short edge, and the drawing is the Delaunay mesh of that placement.
 
 ```
 mᵢ = PageRank(W)ᵢ
 Wᵢⱼ = t − tᵢⱼ
+lengthᵢⱼ = a + b Wᵢⱼ
 ```
 
-`tᵢⱼ` is the time of the most recent collision between Gaussians `i` and `j`. It starts at zero, so before any collision the weight is the age of the run. A collision sets it to the current time and that weight drops to zero. PageRank uses damping 0.85. The resulting rank is the gravitational and inertial mass. The standard deviation is proportional to mass. The density still integrates to that mass, so a heavier Gaussian is wider and lower. Changing mass does not rescale velocity.
+`tᵢⱼ` is the time of the most recent collision between Gaussians `i` and `j`. It starts at zero, so before any collision the weight is the age of the run. A collision sets it to the current time and that weight drops to zero. PageRank uses damping 0.85. The resulting rank is the mass. The standard deviation is proportional to mass. The density still integrates to that mass, so a heavier Gaussian is wider and lower. Changing mass does not rescale velocity.
 
-For each Gaussian, every other Gaussian is evaluated at its center. The Gaussian itself is sampled with a random number generator: a draw from a 2D isotropic Gaussian is uniformly distributed in height from zero up to the peak. If the other value falls under that sample, and out of the far tail, the pair collides. The impulse is proportional to the sample. An overlap potential keeps two centers from sitting on the same point, where that test goes quiet.
+The space is that triangulation. Distances come from the time weights and are embedded in the disk: a long-quiet pair sits far apart, a just-collided pair sits close, and the drawn mesh is the Delaunay triangulation of the embedding. Tension is how quickly the bodies move there.
 
-Heavier Gaussians pull harder and spread wider. A long-quiet pair keeps a heavy edge, which feeds rank toward its endpoints. A collision spends that history.
+For each Gaussian, every other Gaussian is evaluated at its center. The Gaussian itself is sampled with a random number generator: a draw from a 2D isotropic Gaussian is uniformly distributed in height from zero up to the peak. If the other value falls under that sample, and out of the far tail, the pair collides. The impulse is proportional to the sample, and that link's length drops.
+
+A long-quiet pair keeps a heavy edge, which feeds rank toward its endpoints and stretches the mesh. A collision spends that history.
 
 ## Run
 
@@ -43,9 +46,9 @@ Drag inside the ring to attract. Shift-drag, or right-drag, to repel. Click a Ga
 | T | Show or hide trails |
 | Esc | Clear the selection |
 
-The sliders set the body count, gravity, PageRank damping, and time scale. Reset keeps the current slider values and draws a new placement.
+The sliders set the body count, tension, PageRank damping, and time scale. Reset keeps the current slider values and draws a new placement.
 
-Brighter edges are pairs that have gone longer without colliding. Blue Gaussians are light and gold Gaussians are heavy, relative to the mean mass.
+The mesh is the triangulation. Brighter edges have gone longer without colliding. Blue Gaussians are light and gold Gaussians are heavy, relative to the mean mass.
 
 ## Test
 

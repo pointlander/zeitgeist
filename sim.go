@@ -18,24 +18,29 @@ const (
 	// collision. A Gaussian is positive everywhere; below this the sample is
 	// a numerical tail and does not stamp the graph.
 	gaussianTail = 1e-3
-	// coreA is the amplitude of the overlap potential
-	// V = coreA * exp(-d² / (2(σᵢ²+σⱼ²))). A deep overlap rarely passes the
-	// sample test (the other Gaussian is near its peak, which is not under a
-	// uniform draw), so this potential is what keeps two centers from falling
-	// into the same point.
-	coreA = 0.004
+	// embedRate is how fast a body closes on its place in the time-link
+	// embedding, per second, when tension equals meshG0. embedDamp is how
+	// fast velocity that is not that chase fades, per second.
+	embedRate = 2.4
+	embedDamp = 3.2
+	meshG0    = 0.055
 )
 
-// Sim is a two-dimensional n-body system whose masses are PageRank.
+// Sim places Gaussians by a triangulation of the time-link weights.
 //
-// Each body is an isotropic Gaussian. The bodies are the nodes of a complete
-// undirected graph. The weight of the edge between two bodies is the time
-// since they last collided. Those weights start at zero (Last is the epoch)
-// and a collision sets Last to the current time, which drops that weight
-// back to zero. PageRank on this weighted graph is each body's gravitational
-// and inertial mass. The standard deviation is proportional to mass.
-// The density still integrates to that mass, so a heavier body is wider
-// and its peak is lower. Changing mass does not rescale velocity.
+// Each body is an isotropic Gaussian and a node of a complete undirected
+// graph. The weight of an edge is the time since that pair last collided.
+// Those weights start at zero (Last is the epoch) and a collision sets Last
+// to the current time, which drops that weight back to zero. PageRank on
+// this weighted graph is each body's mass. The standard deviation is
+// proportional to mass. The density still integrates to that mass, so a
+// heavier body is wider and its peak is lower. Changing mass does not
+// rescale velocity.
+//
+// The plane is not a free Newtonian space. Pairwise distances are the time
+// weights, embedded in the disk: a long-quiet pair sits far apart and a
+// just-collided pair sits close. The drawn mesh is the Delaunay triangulation
+// of that embedding. Tension is how quickly the bodies move there.
 //
 // A collision is a sample test. For a given Gaussian, every other Gaussian
 // is evaluated at that center. The given Gaussian is sampled with the random
@@ -44,13 +49,17 @@ const (
 // times a uniform draw. If the other Gaussian's value is under that sample
 // and above the tail floor, the pair collides. The impulse is the elastic
 // approach impulse scaled by that sample as a fraction of the given peak.
-// An overlap potential keeps two centers from sitting on the same point,
-// where that test goes quiet.
 type Sim struct {
 	Bodies      []Body
 	Last        []float64 // Last[i*n+j] = time of the latest collision
+	Tris        [][3]int  // Delaunay triangulation of the current positions
 	Time        float64
-	G           float64
+	G           float64 // tension: how fast bodies chase the time-link embedding
+	pose        int     // +1 or -1, the reflection used for the last embedding
+	goalX       []float64
+	goalY       []float64
+	haveGoal    bool
+	gap         float64 // minimum center distance of the embedding
 	Soft        float64
 	Restitution float64
 	Damping     float64 // PageRank damping factor
@@ -169,6 +178,7 @@ func NewSim(n int, seed int64) *Sim {
 	s.place()
 	s.updateMasses()
 	s.resolveWalls()
+	s.layoutMesh()
 	return s
 }
 
@@ -230,23 +240,28 @@ func (s *Sim) place() {
 	}
 }
 
-// Step integrates the system for dt seconds, then sets every mass from PageRank.
+// Step advances the triangulation for dt seconds, then sets every mass from PageRank.
 func (s *Sim) Step(dt float64) {
-	if dt <= 0 {
-		s.updateMasses()
-		return
-	}
-	left := dt
-	for left > 1e-12 {
-		h := substepDt
-		if h > left {
-			h = left
+	if dt > 0 {
+		left := dt
+		since := 1.0 / 60
+		for left > 1e-12 {
+			h := substepDt
+			if h > left {
+				h = left
+			}
+			if s.G > 0 && since >= 1.0/60-1e-12 {
+				s.refreshGoal()
+				since = 0
+			}
+			s.substep(h)
+			since += h
+			left -= h
 		}
-		s.substep(h)
-		left -= h
 	}
 	s.updateMasses()
 	s.resolveWalls()
+	s.layoutMesh()
 }
 
 func (s *Sim) substep(dt float64) {
@@ -272,43 +287,7 @@ func (s *Sim) substep(dt float64) {
 		}
 	}
 
-	soft2 := s.Soft * s.Soft
-	for i := 0; i < n; i++ {
-		bi := &s.Bodies[i]
-		for j := i + 1; j < n; j++ {
-			bj := &s.Bodies[j]
-			dx := bj.X - bi.X
-			dy := bj.Y - bi.Y
-			dist2 := dx*dx + dy*dy
-			dist := math.Sqrt(dist2)
-			if dist < 1e-12 {
-				continue
-			}
-			// Plummer softening: a_i += G m_j r_vec / (r^2 + ε^2)^(3/2).
-			denom := dist2 + soft2
-			inv := s.G / (denom * math.Sqrt(denom))
-			ax[i] += inv * bj.Mass * dx
-			ay[i] += inv * bj.Mass * dy
-			ax[j] -= inv * bi.Mass * dx
-			ay[j] -= inv * bi.Mass * dy
-
-			// Soft core. Force is minus the gradient of the overlap potential,
-			// divided by mass, so the pair conserves momentum.
-			s2 := bi.R*bi.R + bj.R*bj.R
-			if s2 < 1e-12 {
-				continue
-			}
-			w := math.Exp(-dist2 / (2 * s2))
-			if w < 1e-8 {
-				continue
-			}
-			push := coreA * w / s2
-			ax[i] -= push * dx / bi.Mass
-			ay[i] -= push * dy / bi.Mass
-			ax[j] += push * dx / bj.Mass
-			ay[j] += push * dy / bj.Mass
-		}
-	}
+	s.chase(dt)
 
 	for i := range s.Bodies {
 		s.Bodies[i].VX += ax[i] * dt
@@ -325,6 +304,152 @@ func (s *Sim) substep(dt float64) {
 	s.Time += dt
 	s.resolveContacts(true)
 	s.resolveWalls()
+	s.enforceGap()
+	s.resolveWalls()
+}
+
+// enforceGap keeps centers from sitting inside one Gaussian. The embedding
+// asks for this gap; collision kicks are not allowed to close it.
+func (s *Sim) enforceGap() {
+	if !s.haveGoal || s.gap <= 0 {
+		return
+	}
+	n := len(s.Bodies)
+	gap := s.gap
+	for sweep := 0; sweep < 4; sweep++ {
+		for i := 0; i < n; i++ {
+			bi := &s.Bodies[i]
+			for j := i + 1; j < n; j++ {
+				bj := &s.Bodies[j]
+				dx := bj.X - bi.X
+				dy := bj.Y - bi.Y
+				dist := math.Hypot(dx, dy)
+				if dist >= gap {
+					continue
+				}
+				if dist < 1e-8 {
+					dx, dy = 1, 0
+					dist = 1e-8
+				}
+				nx, ny := dx/dist, dy/dist
+				push := (gap - dist) / 2
+				bi.X -= nx * push
+				bi.Y -= ny * push
+				bj.X += nx * push
+				bj.Y += ny * push
+				rel := (bi.VX-bj.VX)*nx + (bi.VY-bj.VY)*ny
+				if rel > 0 {
+					bi.VX -= rel * 0.5 * nx
+					bi.VY -= rel * 0.5 * ny
+					bj.VX += rel * 0.5 * nx
+					bj.VY += rel * 0.5 * ny
+				}
+			}
+		}
+	}
+}
+
+// refreshGoal embeds the time-link distances and stores the places the
+// bodies chase. G == 0 does not call this; the mesh is then just the
+// Delaunay drawing of wherever the bodies already are.
+func (s *Sim) refreshGoal() {
+	n := len(s.Bodies)
+	s.haveGoal = false
+	if n < 2 || s.G == 0 {
+		return
+	}
+	maxAge := 0.0
+	for i := 0; i < n; i++ {
+		for j := i + 1; j < n; j++ {
+			if age := s.EdgeWeight(i, j); age > maxAge {
+				maxAge = age
+			}
+		}
+	}
+	far := s.WorldR * 0.70
+	dist := make([]float64, n*n)
+	for i := 0; i < n; i++ {
+		for j := i + 1; j < n; j++ {
+			d := linkLength(s.EdgeWeight(i, j), maxAge, far)
+			dist[i*n+j] = d
+			dist[j*n+i] = d
+		}
+	}
+	xs, ys, ok := classicalMDS(dist, n)
+	if !ok {
+		return
+	}
+	recenter(xs, ys)
+	limit := s.WorldR * 0.70
+	scale := fitRadius(xs, ys, limit)
+	near := linkLength(0, 1, far) * scale
+	// Open crushed cliques until neighboring Gaussians stay separate peaks.
+	if near < 2.15*s.BaseR {
+		near = 2.15 * s.BaseR
+	}
+	pack := limit * 1.15 / math.Sqrt(float64(n))
+	if near > pack {
+		near = pack
+	}
+	spread(xs, ys, near)
+	recenter(xs, ys)
+	if c := contain(xs, ys, s.WorldR*0.80); c < 1 {
+		near *= c
+		spread(xs, ys, near)
+		recenter(xs, ys)
+		contain(xs, ys, s.WorldR*0.82)
+	}
+	s.gap = near
+	px := make([]float64, n)
+	py := make([]float64, n)
+	for i, b := range s.Bodies {
+		px[i] = b.X
+		py[i] = b.Y
+	}
+	recenter(px, py)
+	s.pose = alignOrthogonal(xs, ys, px, py, s.pose)
+	s.goalX = xs
+	s.goalY = ys
+	s.haveGoal = true
+}
+
+// chase moves each body toward its embedded place. Leftover velocity fades,
+// so a collision kick shows and then the triangulation takes the body back.
+func (s *Sim) chase(dt float64) {
+	if !s.haveGoal || s.G == 0 || dt <= 0 {
+		return
+	}
+	scale := s.G / meshG0
+	rate := embedRate * scale
+	if rate > 14 {
+		rate = 14
+	}
+	decay := math.Exp(-embedDamp * scale * dt)
+	const cap = 1.35
+	for i := range s.Bodies {
+		b := &s.Bodies[i]
+		vx := rate * (s.goalX[i] - b.X)
+		vy := rate * (s.goalY[i] - b.Y)
+		sp := math.Hypot(vx, vy)
+		if sp > cap {
+			vx *= cap / sp
+			vy *= cap / sp
+		}
+		b.VX = vx + (b.VX-vx)*decay
+		b.VY = vy + (b.VY-vy)*decay
+	}
+}
+
+// layoutMesh stores the Delaunay triangulation of the current positions.
+func (s *Sim) layoutMesh() {
+	n := len(s.Bodies)
+	xs := make([]float64, n)
+	ys := make([]float64, n)
+	for i, b := range s.Bodies {
+		xs[i] = b.X
+		ys[i] = b.Y
+	}
+	s.Tris = delaunay(xs, ys)
 }
 
 // resolveContacts samples every Gaussian against the others. A hit stamps
@@ -387,10 +512,12 @@ func (s *Sim) resolveWalls() {
 	for i := range s.Bodies {
 		b := &s.Bodies[i]
 		dist := math.Hypot(b.X, b.Y)
-		// Keep the bulk of the blob inside the ring. Two sigma covers most of the mass.
-		limit := s.WorldR - 2*b.R
-		if limit < s.WorldR*0.15 {
-			limit = s.WorldR * 0.15
+		// Keep the center one standard deviation inside the ring. The Gaussian
+		// itself may fade across the line. A wider margin crushed heavy bodies
+		// into the middle of the embedding.
+		limit := s.WorldR - b.R
+		if limit < s.WorldR*0.45 {
+			limit = s.WorldR * 0.45
 		}
 		if dist <= limit || dist < 1e-12 {
 			continue
@@ -540,6 +667,7 @@ type frame struct {
 	KE          float64     `json:"ke"`
 	Bodies      []bodyFrame `json:"bodies"`
 	Last        []float64   `json:"last"`
+	Tris        []int       `json:"tris"`
 }
 
 func (s *Sim) frame() frame {
@@ -557,6 +685,10 @@ func (s *Sim) frame() frame {
 		Seed:        s.Seed,
 		Bodies:      make([]bodyFrame, n),
 		Last:        make([]float64, n*(n-1)/2),
+		Tris:        make([]int, 0, len(s.Tris)*3),
+	}
+	for _, t := range s.Tris {
+		f.Tris = append(f.Tris, t[0], t[1], t[2])
 	}
 	for i, b := range s.Bodies {
 		f.Bodies[i] = bodyFrame{X: b.X, Y: b.Y, VX: b.VX, VY: b.VY, M: b.Mass, R: b.R, S: b.Strength}

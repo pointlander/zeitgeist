@@ -14,10 +14,11 @@
     <p class="kicker">n-body · pagerank</p>
     <h1>Zeitgeist</h1>
   </header>
-  <p class="lede">Gaussians move under gravity. At each center, the other Gaussians are sampled, and a collision happens when that sample falls under a random draw of the Gaussian there. The kick is proportional to the sample. The mass of each Gaussian is its PageRank, and its standard deviation is proportional to that mass.</p>
+  <p class="lede">Gaussians sit in a triangulation of the times since they last collided. A long-quiet link is a long edge. At each center, the other Gaussians are sampled, and a collision happens when that sample falls under a random draw of the Gaussian there. The kick is proportional to the sample. The mass of each Gaussian is its PageRank, and its standard deviation is proportional to that mass.</p>
   <p class="formula">
     <span>m<sub>i</sub> = PageRank(W)<sub>i</sub></span>
     <span>W<sub>ij</sub> = t − t<sub>ij</sub></span>
+    <span>length<sub>ij</sub> = a + b W<sub>ij</sub></span>
   </p>
 
   <dl class="stats">
@@ -31,7 +32,7 @@
     <label class="slider">bodies <output id="n-val">22</output>
       <input id="n" type="range" min="8" max="48" step="1" value="22">
     </label>
-    <label class="slider">gravity <output id="g-val">0.055</output>
+    <label class="slider">tension <output id="g-val">0.055</output>
       <input id="g" type="range" min="0" max="0.40" step="0.005" value="0.055">
     </label>
     <label class="slider">damping <output id="d-val">0.85</output>

@@ -299,37 +299,172 @@ func TestWallContains(t *testing.T) {
 	}
 }
 
-func TestMomentumWithoutCollisions(t *testing.T) {
-	s := NewSim(5, 4)
-	s.G = 0.2
-	s.WorldR = 50 // no wall contact
-	for i := range s.Bodies {
-		ang := 2 * math.Pi * float64(i) / 5
-		s.Bodies[i].X = 0.8 * math.Cos(ang)
-		s.Bodies[i].Y = 0.8 * math.Sin(ang)
-		s.Bodies[i].VX = 0.02 * math.Sin(ang)
-		s.Bodies[i].VY = -0.02 * math.Cos(ang)
-		s.Bodies[i].R = 0.02
+func TestLinkLengthGrowsWithAge(t *testing.T) {
+	const far = 1.0
+	young := linkLength(0, 10, far)
+	old := linkLength(10, 10, far)
+	mid := linkLength(5, 10, far)
+	if !(young < mid && mid < old) {
+		t.Fatalf("lengths young=%g mid=%g old=%g", young, mid, old)
 	}
-	s.updateMasses()
-	px, py := momentum(s)
-	s.Step(0.4)
-	if s.Collisions != 0 {
-		t.Fatalf("unexpected collisions: %d", s.Collisions)
-	}
-	qx, qy := momentum(s)
-	if math.Hypot(qx-px, qy-py) > 1e-8 {
-		t.Fatalf("momentum drift (%g,%g) -> (%g,%g)", px, py, qx, qy)
+	if math.Abs(linkLength(3, 0, far)-far) > 1e-12 {
+		t.Fatalf("equal ages should share the far length, got %g", linkLength(3, 0, far))
 	}
 }
 
-func momentum(s *Sim) (float64, float64) {
-	var px, py float64
-	for _, b := range s.Bodies {
-		px += b.Mass * b.VX
-		py += b.Mass * b.VY
+func TestClassicalMDSRecoversSquare(t *testing.T) {
+	pts := [][2]float64{{0, 0}, {1, 0}, {1, 1}, {0, 1}}
+	dist := make([]float64, 16)
+	for i := 0; i < 4; i++ {
+		for j := 0; j < 4; j++ {
+			dx := pts[i][0] - pts[j][0]
+			dy := pts[i][1] - pts[j][1]
+			dist[i*4+j] = math.Hypot(dx, dy)
+		}
 	}
-	return px, py
+	xs, ys, ok := classicalMDS(dist, 4)
+	if !ok {
+		t.Fatal("mds failed")
+	}
+	for i := 0; i < 4; i++ {
+		for j := i + 1; j < 4; j++ {
+			got := math.Hypot(xs[i]-xs[j], ys[i]-ys[j])
+			if math.Abs(got-dist[i*4+j]) > 1e-6 {
+				t.Fatalf("pair %d-%d embedded %g, want %g", i, j, got, dist[i*4+j])
+			}
+		}
+	}
+}
+
+func TestAlignMatchesRotation(t *testing.T) {
+	px := []float64{1, 0, -1, 0}
+	py := []float64{0, 1, 0, -1}
+	ang := 0.7
+	c, s := math.Cos(ang), math.Sin(ang)
+	xs := make([]float64, 4)
+	ys := make([]float64, 4)
+	for i := range px {
+		xs[i] = c*px[i] - s*py[i]
+		ys[i] = s*px[i] + c*py[i]
+	}
+	pose := alignOrthogonal(xs, ys, px, py, 0)
+	if pose == 0 {
+		t.Fatal("pose")
+	}
+	err := 0.0
+	for i := range px {
+		dx := xs[i] - px[i]
+		dy := ys[i] - py[i]
+		err += dx*dx + dy*dy
+	}
+	if err > 1e-8 {
+		t.Fatalf("aligned error %g", err)
+	}
+}
+
+func TestEmbeddingCalm(t *testing.T) {
+	s := NewSim(22, 1)
+	maxJump := 0.0
+	prevX := make([]float64, len(s.Bodies))
+	prevY := make([]float64, len(s.Bodies))
+	for i, b := range s.Bodies {
+		prevX[i], prevY[i] = b.X, b.Y
+	}
+	for frame := 0; frame < 60*6; frame++ {
+		s.Step(1.0 / 60)
+		for i, b := range s.Bodies {
+			jump := math.Hypot(b.X-prevX[i], b.Y-prevY[i])
+			if jump > maxJump {
+				maxJump = jump
+			}
+			prevX[i], prevY[i] = b.X, b.Y
+		}
+	}
+	assertHealthy(t, s)
+	minSep := math.Inf(1)
+	maxSp := 0.0
+	var sumAge, sumDist, sumAD, sumA2, sumD2 float64
+	pairs := 0.0
+	n := len(s.Bodies)
+	for i, b := range s.Bodies {
+		sp := math.Hypot(b.VX, b.VY)
+		if sp > maxSp {
+			maxSp = sp
+		}
+		for j := i + 1; j < n; j++ {
+			d := math.Hypot(s.Bodies[j].X-b.X, s.Bodies[j].Y-b.Y)
+			if d < minSep {
+				minSep = d
+			}
+			age := s.EdgeWeight(i, j)
+			sumAge += age
+			sumDist += d
+			sumAD += age * d
+			sumA2 += age * age
+			sumD2 += d * d
+			pairs++
+		}
+	}
+	cov := sumAD/pairs - (sumAge/pairs)*(sumDist/pairs)
+	va := sumA2/pairs - (sumAge/pairs)*(sumAge/pairs)
+	vd := sumD2/pairs - (sumDist/pairs)*(sumDist/pairs)
+	corr := 0.0
+	if va > 1e-12 && vd > 1e-12 {
+		corr = cov / math.Sqrt(va*vd)
+	}
+	covered := map[int]bool{}
+	for _, tri := range s.Tris {
+		for _, v := range tri {
+			covered[v] = true
+		}
+	}
+	goalMin := math.Inf(1)
+	if s.haveGoal {
+		for i := 0; i < n; i++ {
+			for j := i + 1; j < n; j++ {
+				d := math.Hypot(s.goalX[i]-s.goalX[j], s.goalY[i]-s.goalY[j])
+				if d < goalMin {
+					goalMin = d
+				}
+			}
+		}
+	}
+	t.Logf("t=6 coll=%d tris=%d covered=%d minSep=%.4f goalMin=%.4f gap=%.4f maxSp=%.3f jump=%.4f corr=%.3f ke=%.3f",
+		s.Collisions, len(s.Tris), len(covered), minSep, goalMin, s.gap, maxSp, maxJump, corr, kinetic(s))
+	if maxSp > 3 {
+		t.Fatalf("speed %g", maxSp)
+	}
+	if maxJump > 0.12 {
+		t.Fatalf("frame jump %g", maxJump)
+	}
+	if minSep < 0.09 {
+		t.Fatalf("bodies stacked, min separation %g", minSep)
+	}
+	if len(covered) != n {
+		t.Fatalf("triangulation covers %d of %d", len(covered), n)
+	}
+	if corr < 0.15 {
+		t.Fatalf("distance does not follow link age, corr %g", corr)
+	}
+}
+
+func TestDelaunaySquare(t *testing.T) {
+	tris := delaunay([]float64{0, 1, 1, 0}, []float64{0, 0, 1, 1})
+	if len(tris) != 2 {
+		t.Fatalf("triangles = %d, want 2", len(tris))
+	}
+	seen := map[int]bool{}
+	for _, tri := range tris {
+		for _, v := range tri {
+			if v < 0 || v > 3 {
+				t.Fatalf("vertex %d", v)
+			}
+			seen[v] = true
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("covered %d vertices", len(seen))
+	}
 }
 
 func TestDynamics(t *testing.T) {
@@ -434,14 +569,22 @@ func writePreview(path string, s *Sim) {
 	if maxAge < 1e-6 {
 		maxAge = 1
 	}
-	for i := 0; i < n; i++ {
-		for j := i + 1; j < n; j++ {
-			age := s.EdgeWeight(i, j)
-			u := age / maxAge
-			if u < 0.15 {
+	if len(s.Tris) == 0 {
+		s.layoutMesh()
+	}
+	drawn := map[[2]int]bool{}
+	for _, tri := range s.Tris {
+		for e := 0; e < 3; e++ {
+			i, j := tri[e], tri[(e+1)%3]
+			if i > j {
+				i, j = j, i
+			}
+			if drawn[[2]int{i, j}] {
 				continue
 			}
-			a := uint8(30 + 140*u*u)
+			drawn[[2]int{i, j}] = true
+			u := s.EdgeWeight(i, j) / maxAge
+			a := uint8(40 + 160*u)
 			drawLine(img,
 				cx+s.Bodies[i].X*scale, cy-s.Bodies[i].Y*scale,
 				cx+s.Bodies[j].X*scale, cy-s.Bodies[j].Y*scale,

@@ -2,8 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Command zeitgeist runs a 2D n-body simulation in which each Gaussian's mass
-// is its PageRank on the graph of times since the last pairwise collision.
+// Command zeitgeist runs a triangulation of Gaussians whose masses are
+// PageRank on the graph of times since the last pairwise collision.
 package main
 
 import (

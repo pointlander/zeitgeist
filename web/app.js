@@ -455,7 +455,7 @@ function draw() {
 
   if (state) {
     if (showTrails) drawTrails();
-    if (showEdges) drawEdges();
+    if (showEdges) drawMesh();
     drawFlashes();
     drawGaussians();
   }
@@ -489,35 +489,57 @@ function drawTrails() {
   }
 }
 
-function drawEdges() {
+function drawMesh() {
   const n = state.n;
+  const tris = state.tris || [];
   const focus = selected >= 0 ? selected : hover;
   let maxAge = 0;
   for (let k = 0; k < state.last.length; k++) {
     const age = state.t - state.last[k];
     if (age > maxAge) maxAge = age;
   }
-  if (maxAge < 1e-4) return;
+  if (maxAge < 1e-4) maxAge = 1;
   ctx.lineCap = "round";
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      const age = state.t - state.last[tri(n, i, j)];
-      const u = Math.max(0, age / maxAge);
-      if (u < 0.04) continue;
-      const incident = focus >= 0 && (i === focus || j === focus);
-      if (focus >= 0 && !incident && u < 0.55) continue;
-      const a = worldToScreen(state.bodies[i].x, state.bodies[i].y);
-      const b = worldToScreen(state.bodies[j].x, state.bodies[j].y);
-      const alpha = incident ? 0.2 + 0.65 * u : 0.012 + 0.12 * u * u;
-      const col = incident ? [232, 210, 170] : [176, 196, 222];
-      ctx.beginPath();
-      ctx.moveTo(a[0], a[1]);
-      ctx.lineTo(b[0], b[1]);
-      ctx.strokeStyle = rgba(col, alpha);
-      ctx.lineWidth = (incident ? 1.15 + 1.7 * u : 0.45 + 1.05 * u) * cam.dpr;
-      ctx.stroke();
-    }
+  ctx.lineJoin = "round";
+  const seen = new Set();
+  const stroke = (i, j) => {
+    const a = Math.min(i, j);
+    const b = Math.max(i, j);
+    const key = a * n + b;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const age = state.t - state.last[tri(n, a, b)];
+    const u = Math.max(0, age / maxAge);
+    const incident = focus >= 0 && (a === focus || b === focus);
+    const p = worldToScreen(state.bodies[a].x, state.bodies[a].y);
+    const q = worldToScreen(state.bodies[b].x, state.bodies[b].y);
+    const alpha = incident ? 0.35 + 0.6 * u : 0.18 + 0.45 * u;
+    const col = incident ? [232, 210, 170] : [186, 206, 230];
+    ctx.beginPath();
+    ctx.moveTo(p[0], p[1]);
+    ctx.lineTo(q[0], q[1]);
+    ctx.strokeStyle = rgba(col, alpha);
+    ctx.lineWidth = (incident ? 1.3 + 1.5 * u : 0.8 + 0.7 * u) * cam.dpr;
+    ctx.stroke();
+  };
+  for (let t = 0; t + 2 < tris.length; t += 3) {
+    const vs = [tris[t], tris[t + 1], tris[t + 2]];
+    if (vs.some((v) => v < 0 || v >= n)) continue;
+    const p0 = worldToScreen(state.bodies[vs[0]].x, state.bodies[vs[0]].y);
+    const p1 = worldToScreen(state.bodies[vs[1]].x, state.bodies[vs[1]].y);
+    const p2 = worldToScreen(state.bodies[vs[2]].x, state.bodies[vs[2]].y);
+    ctx.beginPath();
+    ctx.moveTo(p0[0], p0[1]);
+    ctx.lineTo(p1[0], p1[1]);
+    ctx.lineTo(p2[0], p2[1]);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(186,206,230,0.045)";
+    ctx.fill();
+    stroke(vs[0], vs[1]);
+    stroke(vs[1], vs[2]);
+    stroke(vs[2], vs[0]);
   }
+  if (tris.length < 3 && n === 2) stroke(0, 1);
 }
 
 function drawFlashes() {
