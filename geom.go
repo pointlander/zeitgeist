@@ -15,20 +15,54 @@ const (
 	linkNear = 0.48
 )
 
-// linkLength is the embedded distance of a pair. It grows with the time
-// since that pair last collided. far is the oldest pair's distance.
-func linkLength(age, maxAge, far float64) float64 {
-	u := 1.0
-	if maxAge > 1e-8 {
-		if age < 0 {
-			age = 0
-		}
-		u = age / maxAge
-		if u > 1 {
-			u = 1
-		}
+// linkAge is how many seconds a quiet link takes to reach its full length.
+// Past that the length stays put, so one ancient pair does not stretch every
+// other distance.
+const linkAge = 8.0
+
+// linkLength is the relative rest length of a pair, from linkNear up to 1.
+// It grows with the time since that pair last collided and then saturates.
+func linkLength(age float64) float64 {
+	if age < 0 {
+		age = 0
 	}
-	return far * (linkNear + (1-linkNear)*u)
+	u := age / linkAge
+	if u > 1 {
+		u = 1
+	}
+	return linkNear + (1-linkNear)*u
+}
+
+// meshEdges returns each undirected edge of the triangulation once.
+// Two bodies and no triangle are the single link between them.
+func meshEdges(n int, tris [][3]int) [][2]int {
+	if n < 2 {
+		return nil
+	}
+	if len(tris) == 0 {
+		if n == 2 {
+			return [][2]int{{0, 1}}
+		}
+		return nil
+	}
+	seen := make([]bool, n*n)
+	edges := make([][2]int, 0, len(tris)*2)
+	add := func(a, b int) {
+		if a > b {
+			a, b = b, a
+		}
+		if a < 0 || b >= n || seen[a*n+b] {
+			return
+		}
+		seen[a*n+b] = true
+		edges = append(edges, [2]int{a, b})
+	}
+	for _, t := range tris {
+		add(t[0], t[1])
+		add(t[1], t[2])
+		add(t[2], t[0])
+	}
+	return edges
 }
 
 // delaunay is the Bowyer–Watson triangulation of a point set.

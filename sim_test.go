@@ -293,8 +293,11 @@ func TestCollisionResetsEdge(t *testing.T) {
 	if s.Collisions == 0 {
 		t.Fatal("expected a gaussian collision")
 	}
-	if s.EdgeWeight(0, 1) > 1.0/240+1e-9 {
-		t.Fatalf("weight after collision = %g, want about 0", s.EdgeWeight(0, 1))
+	// The link started at age 5. One encounter keeps ageKeep of that age.
+	age := s.EdgeWeight(0, 1)
+	want := 5 * ageKeep
+	if age < want-0.3 || age > want+0.5 {
+		t.Fatalf("weight after collision = %g, want near %g", age, want)
 	}
 	// A second resolve in the same instant must not count another encounter.
 	counted := s.Collisions
@@ -323,15 +326,17 @@ func TestWallContains(t *testing.T) {
 }
 
 func TestLinkLengthGrowsWithAge(t *testing.T) {
-	const far = 1.0
-	young := linkLength(0, 10, far)
-	old := linkLength(10, 10, far)
-	mid := linkLength(5, 10, far)
+	young := linkLength(0)
+	mid := linkLength(linkAge / 2)
+	old := linkLength(linkAge)
 	if !(young < mid && mid < old) {
 		t.Fatalf("lengths young=%g mid=%g old=%g", young, mid, old)
 	}
-	if math.Abs(linkLength(3, 0, far)-far) > 1e-12 {
-		t.Fatalf("equal ages should share the far length, got %g", linkLength(3, 0, far))
+	if math.Abs(young-linkNear) > 1e-12 {
+		t.Fatalf("a fresh link should be the short length, got %g", young)
+	}
+	if math.Abs(linkLength(linkAge*3)-1) > 1e-12 {
+		t.Fatalf("a long-quiet link should saturate at 1, got %g", linkLength(linkAge*3))
 	}
 }
 

@@ -18,29 +18,41 @@ const (
 	// collision. A Gaussian is positive everywhere; below this the sample is
 	// a numerical tail and does not stamp the graph.
 	gaussianTail = 1e-3
-	// embedRate is how fast a body closes on its place in the time-link
-	// embedding, per second, when tension equals meshG0. embedDamp is how
-	// fast velocity that is not that chase fades, per second.
+	// embedRate is how fast a body closes on its place in the mesh, per
+	// second, when tension equals meshG0. embedDamp is how fast velocity
+	// that is not that chase fades, per second.
 	embedRate = 2.4
 	embedDamp = 3.2
 	meshG0    = 0.055
+	// ageKeep is the fraction of a link's age that survives a collision.
+	// The rest is spent. encounterGap is the quiet time before that same
+	// pair can collide again, so one overlap is one encounter.
+	ageKeep      = 0.55
+	encounterGap = 0.45
+	// kickTime turns the approach impulse into a short-lived offset of the
+	// place the body is chasing. kickDecay is how fast that offset fades,
+	// per second. kickCap bounds the offset.
+	kickTime  = 0.22
+	kickDecay = 2.6
+	kickCap   = 0.35
 )
 
 // Sim places Gaussians by a triangulation of the time-link weights.
 //
 // Each body is an isotropic Gaussian and a node of a complete undirected
 // graph. The weight of an edge is the time since that pair last collided.
-// Those weights start at zero (Last is the epoch) and a collision sets Last
-// to the current time, which drops that weight back to zero. PageRank on
-// this weighted graph is each body's mass. The standard deviation is
-// proportional to mass. The density still integrates to that mass, so a
-// heavier body is wider and its peak is lower. Changing mass does not
-// rescale velocity.
+// Those weights start at zero (Last is the epoch). A collision spends part
+// of the age and keeps the rest, and the same pair waits out an encounter
+// before it can collide again. PageRank on this weighted graph is each
+// body's mass. The standard deviation is proportional to mass. The density
+// still integrates to that mass, so a heavier body is wider and its peak is
+// lower. Changing mass does not rescale velocity.
 //
-// The plane is not a free Newtonian space. Pairwise distances are the time
-// weights, embedded in the disk: a long-quiet pair sits far apart and a
-// just-collided pair sits close. The drawn mesh is the Delaunay triangulation
-// of that embedding. Tension is how quickly the bodies move there.
+// The plane is not a free Newtonian space. The Delaunay mesh is the space.
+// Each of its edges relaxes toward a length that grows with that link's age.
+// A long-quiet edge lengthens and a just-collided edge shortens, and the
+// other pairs are left to the mesh. Tension is how quickly the bodies move
+// there. A collision also kicks the two bodies off those places for a moment.
 //
 // A collision is a sample test. For a given Gaussian, every other Gaussian
 // is evaluated at that center. The given Gaussian is sampled with the random
@@ -52,15 +64,18 @@ const (
 // approach impulse scaled by that overlap as a fraction of the given peak.
 type Sim struct {
 	Bodies      []Body
-	Last        []float64 // Last[i*n+j] = time of the latest collision
+	Last        []float64 // Last[i*n+j] so that Time-Last is the link's age
+	Touch       []float64 // Touch[i*n+j] is the time of the latest encounter
 	Tris        [][3]int  // Delaunay triangulation of the current positions
 	Time        float64
-	G           float64 // tension: how fast bodies chase the time-link embedding
-	pose        int     // +1 or -1, the reflection used for the last embedding
+	G           float64 // tension: how fast bodies chase the mesh
+	pose        int     // kept for the alignment helper used by tests
 	goalX       []float64
 	goalY       []float64
+	kickX       []float64
+	kickY       []float64
 	haveGoal    bool
-	gap         float64 // minimum center distance of the embedding
+	gap         float64 // minimum center distance of the mesh
 	Soft        float64
 	Restitution float64
 	Damping     float64 // PageRank damping factor
@@ -164,9 +179,16 @@ func NewSim(n int, seed int64) *Sim {
 	if n > 56 {
 		n = 56
 	}
+	touch := make([]float64, n*n)
+	for i := range touch {
+		touch[i] = -1e9
+	}
 	s := &Sim{
 		Bodies:      make([]Body, n),
 		Last:        make([]float64, n*n),
+		Touch:       touch,
+		kickX:       make([]float64, n),
+		kickY:       make([]float64, n),
 		G:           0.055,
 		Soft:        0.05,
 		Restitution: 0.992,
@@ -351,74 +373,92 @@ func (s *Sim) enforceGap() {
 	}
 }
 
-// refreshGoal embeds the time-link distances and stores the places the
-// bodies chase. G == 0 does not call this; the mesh is then just the
-// Delaunay drawing of wherever the bodies already are.
+// refreshGoal relaxes the Delaunay mesh in place. Each edge's rest length
+// grows with that link's age, and the mean rest is scaled to the mean
+// current edge so the cloud keeps its size. G == 0 does not call this.
 func (s *Sim) refreshGoal() {
 	n := len(s.Bodies)
 	s.haveGoal = false
 	if n < 2 || s.G == 0 {
 		return
 	}
-	maxAge := 0.0
-	for i := 0; i < n; i++ {
-		for j := i + 1; j < n; j++ {
-			if age := s.EdgeWeight(i, j); age > maxAge {
-				maxAge = age
-			}
-		}
-	}
-	far := s.WorldR * 0.70
-	dist := make([]float64, n*n)
-	for i := 0; i < n; i++ {
-		for j := i + 1; j < n; j++ {
-			d := linkLength(s.EdgeWeight(i, j), maxAge, far)
-			dist[i*n+j] = d
-			dist[j*n+i] = d
-		}
-	}
-	xs, ys, ok := classicalMDS(dist, n)
-	if !ok {
-		return
-	}
-	recenter(xs, ys)
-	limit := s.WorldR * 0.70
-	scale := fitRadius(xs, ys, limit)
-	near := linkLength(0, 1, far) * scale
-	// Open crushed cliques until neighboring Gaussians stay separate peaks.
-	if near < 2.15*s.BaseR {
-		near = 2.15 * s.BaseR
-	}
-	pack := limit * 1.15 / math.Sqrt(float64(n))
-	if near > pack {
-		near = pack
-	}
-	spread(xs, ys, near)
-	recenter(xs, ys)
-	if c := contain(xs, ys, s.WorldR*0.80); c < 1 {
-		near *= c
-		spread(xs, ys, near)
-		recenter(xs, ys)
-		contain(xs, ys, s.WorldR*0.82)
-	}
-	s.gap = near
-	px := make([]float64, n)
-	py := make([]float64, n)
+	xs := make([]float64, n)
+	ys := make([]float64, n)
 	for i, b := range s.Bodies {
-		px[i] = b.X
-		py[i] = b.Y
+		xs[i] = b.X
+		ys[i] = b.Y
 	}
-	recenter(px, py)
-	s.pose = alignOrthogonal(xs, ys, px, py, s.pose)
+	minSep := 2.05 * s.BaseR
+	pack := s.WorldR * 0.78 / math.Sqrt(float64(n))
+	if minSep > pack {
+		minSep = pack
+	}
+	const iters = 10
+	const beta = 0.4
+	for iter := 0; iter < iters; iter++ {
+		edges := meshEdges(n, delaunay(xs, ys))
+		if len(edges) == 0 {
+			break
+		}
+		meanDist := 0.0
+		meanRest := 0.0
+		dists := make([]float64, len(edges))
+		rests := make([]float64, len(edges))
+		for k, e := range edges {
+			dx := xs[e[1]] - xs[e[0]]
+			dy := ys[e[1]] - ys[e[0]]
+			dists[k] = math.Hypot(dx, dy)
+			rests[k] = linkLength(s.EdgeWeight(e[0], e[1]))
+			meanDist += dists[k]
+			meanRest += rests[k]
+		}
+		nf := float64(len(edges))
+		meanDist /= nf
+		meanRest /= nf
+		fit := 1.0
+		if meanRest > 1e-8 {
+			fit = meanDist / meanRest
+		}
+		for k, e := range edges {
+			rest := rests[k] * fit
+			if rest < minSep {
+				rest = minSep
+			}
+			if rest > s.WorldR*0.85 {
+				rest = s.WorldR * 0.85
+			}
+			i, j := e[0], e[1]
+			dx := xs[j] - xs[i]
+			dy := ys[j] - ys[i]
+			dist := dists[k]
+			if dist < 1e-8 {
+				dx, dy, dist = 1e-4, 0, 1e-4
+			}
+			nx, ny := dx/dist, dy/dist
+			shift := beta * (dist - rest) / 2
+			xs[i] += nx * shift
+			ys[i] += ny * shift
+			xs[j] -= nx * shift
+			ys[j] -= ny * shift
+		}
+	}
+	spread(xs, ys, minSep)
+	contain(xs, ys, s.WorldR*0.86)
+	s.gap = minSep
 	s.goalX = xs
 	s.goalY = ys
 	s.haveGoal = true
 }
 
-// chase moves each body toward its embedded place. Leftover velocity fades,
-// so a collision kick shows and then the triangulation takes the body back.
+// chase moves each body toward its mesh place plus the collision kick.
+// Leftover velocity fades, and the kick itself fades, so the mesh takes
+// the body back after the shove.
 func (s *Sim) chase(dt float64) {
-	if !s.haveGoal || s.G == 0 || dt <= 0 {
+	if dt <= 0 {
+		return
+	}
+	s.decayKicks(dt)
+	if !s.haveGoal || s.G == 0 {
 		return
 	}
 	scale := s.G / meshG0
@@ -430,8 +470,8 @@ func (s *Sim) chase(dt float64) {
 	const cap = 1.35
 	for i := range s.Bodies {
 		b := &s.Bodies[i]
-		vx := rate * (s.goalX[i] - b.X)
-		vy := rate * (s.goalY[i] - b.Y)
+		vx := rate * (s.goalX[i] + s.kickX[i] - b.X)
+		vy := rate * (s.goalY[i] + s.kickY[i] - b.Y)
 		sp := math.Hypot(vx, vy)
 		if sp > cap {
 			vx *= cap / sp
@@ -439,6 +479,33 @@ func (s *Sim) chase(dt float64) {
 		}
 		b.VX = vx + (b.VX-vx)*decay
 		b.VY = vy + (b.VY-vy)*decay
+	}
+}
+
+// decayKicks fades the collision offsets. It runs even when tension is
+// zero so a kick cannot linger for the whole run.
+func (s *Sim) decayKicks(dt float64) {
+	if dt <= 0 || len(s.kickX) == 0 {
+		return
+	}
+	d := math.Exp(-kickDecay * dt)
+	for i := range s.kickX {
+		s.kickX[i] *= d
+		s.kickY[i] *= d
+	}
+}
+
+// addKick shifts the place body i is chasing, and limits the total offset.
+func (s *Sim) addKick(i int, dx, dy float64) {
+	if i < 0 || i >= len(s.kickX) {
+		return
+	}
+	s.kickX[i] += dx
+	s.kickY[i] += dy
+	sp := math.Hypot(s.kickX[i], s.kickY[i])
+	if sp > kickCap {
+		s.kickX[i] *= kickCap / sp
+		s.kickY[i] *= kickCap / sp
 	}
 }
 
@@ -454,15 +521,14 @@ func (s *Sim) layoutMesh() {
 	s.Tris = delaunay(xs, ys)
 }
 
-// resolveContacts samples every Gaussian against the others. A hit stamps
-// the edge and, when the centers are approaching, applies an impulse
-// proportional to the winning sample.
+// resolveContacts samples every Gaussian against the others. A hit spends
+// part of that link's age once per encounter. When the centers are
+// approaching, the same hit kicks them off the mesh for a short time.
 func (s *Sim) resolveContacts(stamp bool) {
 	if !stamp || s.rng == nil {
 		return
 	}
 	n := len(s.Bodies)
-	e := s.Restitution
 	selfU := make([]float64, n)
 	for i := range selfU {
 		selfU[i] = s.rng.Float64()
@@ -476,6 +542,11 @@ func (s *Sim) resolveContacts(stamp bool) {
 			if !hitI && !hitJ {
 				continue
 			}
+			idx := i*n + j
+			jdx := j*n + i
+			if s.Time-s.Touch[idx] < encounterGap {
+				continue
+			}
 			prop := propI
 			if propJ > prop {
 				prop = propJ
@@ -487,26 +558,33 @@ func (s *Sim) resolveContacts(stamp bool) {
 				continue
 			}
 			nx, ny := dx/dist, dy/dist
-			rel := (bi.VX-bj.VX)*nx + (bi.VY-bj.VY)*ny
-			if rel > 1e-5 {
-				invI := 1 / bi.Mass
-				invJ := 1 / bj.Mass
-				jimp := prop * (1 + e) * rel / (invI + invJ)
-				bi.VX -= jimp * invI * nx
-				bi.VY -= jimp * invI * ny
-				bj.VX += jimp * invJ * nx
-				bj.VY += jimp * invJ * ny
-			}
-			idx := i*n + j
-			// One encounter per overlap. Refreshing Last every substep keeps
-			// the edge young without counting each substep as a new collision.
-			if s.Time-s.Last[idx] > 0.05 {
-				s.Collisions++
-			}
-			s.Last[idx] = s.Time
-			s.Last[j*n+i] = s.Time
+			// The mesh chase keeps approach speeds tiny, so the shove is the
+			// overlap itself. A deeper overlap pushes the pair farther off
+			// the edge, and the offset fades after the encounter.
+			shove := prop * 0.85
+			s.addKick(i, -nx*shove, -ny*shove)
+			s.addKick(j, nx*shove, ny*shove)
+			s.spendAge(i, j)
+			s.Touch[idx] = s.Time
+			s.Touch[jdx] = s.Time
+			s.Collisions++
 		}
 	}
+}
+
+// spendAge keeps ageKeep of the link's age and spends the rest. The weight
+// does not drop to zero, so a run of collisions shortens the link gradually.
+func (s *Sim) spendAge(i, j int) {
+	n := len(s.Bodies)
+	idx := i*n + j
+	jdx := j*n + i
+	age := s.Time - s.Last[idx]
+	if age < 0 {
+		age = 0
+	}
+	kept := age * ageKeep
+	s.Last[idx] = s.Time - kept
+	s.Last[jdx] = s.Time - kept
 }
 
 func (s *Sim) resolveWalls() {

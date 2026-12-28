@@ -8,11 +8,11 @@ Wᵢⱼ = t − tᵢⱼ
 lengthᵢⱼ = a + b Wᵢⱼ
 ```
 
-`tᵢⱼ` is the time of the most recent collision between Gaussians `i` and `j`. It starts at zero, so before any collision the weight is the age of the run. A collision sets it to the current time and that weight drops to zero. PageRank uses damping 0.85. The resulting rank is the mass. The standard deviation is proportional to mass. The density still integrates to that mass, so a heavier Gaussian is wider and lower. Changing mass does not rescale velocity.
+`tᵢⱼ` is the time of the most recent collision between Gaussians `i` and `j`. It starts at zero, so before any collision the weight is the age of the run. A collision spends part of that age and keeps the rest, and the same pair does not collide again until the encounter has passed. PageRank uses damping 0.85. The resulting rank is the mass. The standard deviation is proportional to mass. The density still integrates to that mass, so a heavier Gaussian is wider and lower. Changing mass does not rescale velocity.
 
-The space is that triangulation. Distances come from the time weights and are embedded in the disk: a long-quiet pair sits far apart, a just-collided pair sits close, and the drawn mesh is the Delaunay triangulation of the embedding. Tension is how quickly the bodies move there.
+The space is the Delaunay mesh. Each edge relaxes toward a length that grows with the age of that link and then levels off: a long-quiet edge is long, a just-collided edge is shorter, and pairs that are not on the mesh are left alone. Tension is how quickly the bodies move there.
 
-For each Gaussian, every other Gaussian is evaluated at its center. The Gaussian itself is sampled with a random number generator: a draw from a 2D isotropic Gaussian is uniformly distributed in height from zero up to the peak. If the other value clears that draw, and sits out of the far tail, the pair collides. A closer pair is taller at the center, so it clears the draw more often. The impulse is proportional to the sample, and that link's length drops.
+For each Gaussian, every other Gaussian is evaluated at its center. The Gaussian itself is sampled with a random number generator: a draw from a 2D isotropic Gaussian is uniformly distributed in height from zero up to the peak. If the other value clears that draw, and sits out of the far tail, the pair collides. A closer pair is taller at the center, so it clears the draw more often. The kick is proportional to the sample. It shoves the two bodies off the mesh, then fades, and the edge shortens.
 
 A long-quiet pair keeps a heavy edge, which feeds rank toward its endpoints and stretches the mesh. A collision spends that history.
 
