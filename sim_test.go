@@ -155,6 +155,30 @@ func TestEdgeWeightIsTimeSinceCollision(t *testing.T) {
 	}
 }
 
+func TestSigmaProportionalToMass(t *testing.T) {
+	s := NewSim(8, 1)
+	mean := 1.0 / 8
+	light, heavy := mean*0.7, mean*1.6
+	sl, sh := s.Sigma(light), s.Sigma(heavy)
+	if math.Abs(sl/sh-light/heavy) > 1e-9 {
+		t.Fatalf("sigma ratio %g, want mass ratio %g", sl/sh, light/heavy)
+	}
+	if !(sh > sl && sl > 0) {
+		t.Fatalf("sigma(light)=%g sigma(heavy)=%g", sl, sh)
+	}
+	// Equal ages give equal mass, so every body sits at BaseR.
+	s.Time = 3
+	s.updateMasses()
+	for i, b := range s.Bodies {
+		if math.Abs(b.Mass-mean) > 1e-9 {
+			t.Fatalf("body %d mass %g, want %g", i, b.Mass, mean)
+		}
+		if math.Abs(b.R-s.BaseR) > 1e-9 {
+			t.Fatalf("body %d sigma %g, want %g", i, b.R, s.BaseR)
+		}
+	}
+}
+
 func TestGaussianHit(t *testing.T) {
 	given := Body{X: 0, Y: 0, Mass: 1, R: 0.1}
 	other := given

@@ -33,9 +33,9 @@ const (
 // since they last collided. Those weights start at zero (Last is the epoch)
 // and a collision sets Last to the current time, which drops that weight
 // back to zero. PageRank on this weighted graph is each body's gravitational
-// and inertial mass. The Gaussian width tracks the square root of mass, so
-// the integrated mass of the blob tracks mass. Changing mass does not
-// rescale velocity.
+// and inertial mass. The standard deviation is proportional to mass.
+// The density still integrates to that mass, so a heavier body is wider
+// and its peak is lower. Changing mass does not rescale velocity.
 //
 // A collision is a sample test. For a given Gaussian, every other Gaussian
 // is evaluated at that center. The given Gaussian is sampled with the random
@@ -77,6 +77,32 @@ type Body struct {
 	R      float64
 	// Strength is the weighted degree: the sum of incident edge weights.
 	Strength float64
+}
+
+// Sigma is the standard deviation of a Gaussian with this mass.
+// It is proportional to mass. BaseR is the width at the mean mass.
+func (s *Sim) Sigma(mass float64) float64 {
+	n := len(s.Bodies)
+	if n == 0 || s.BaseR <= 0 {
+		return 0
+	}
+	mean := 1 / float64(n)
+	r := s.BaseR
+	if mass > 0 && mean > 0 {
+		r = s.BaseR * mass / mean
+	}
+	minR := s.BaseR * 0.42
+	maxR := s.BaseR * 3.4
+	if maxR > s.WorldR*0.28 {
+		maxR = s.WorldR * 0.28
+	}
+	if r < minR {
+		r = minR
+	}
+	if r > maxR {
+		r = maxR
+	}
+	return r
 }
 
 // Peak is the value of the mass-normalized Gaussian at its center.
@@ -382,13 +408,6 @@ func (s *Sim) resolveWalls() {
 
 func (s *Sim) updateMasses() {
 	pr, strength := s.pageRank()
-	n := len(s.Bodies)
-	mean := 1 / float64(n)
-	minR := s.BaseR * 0.42
-	maxR := s.BaseR * 3.4
-	if maxR > s.WorldR*0.28 {
-		maxR = s.WorldR * 0.28
-	}
 	for i := range s.Bodies {
 		m := pr[i]
 		if m < 1e-12 {
@@ -396,15 +415,7 @@ func (s *Sim) updateMasses() {
 		}
 		s.Bodies[i].Mass = m
 		s.Bodies[i].Strength = strength[i]
-		rel := m / mean
-		r := s.BaseR * math.Sqrt(rel)
-		if r < minR {
-			r = minR
-		}
-		if r > maxR {
-			r = maxR
-		}
-		s.Bodies[i].R = r
+		s.Bodies[i].R = s.Sigma(m)
 	}
 }
 

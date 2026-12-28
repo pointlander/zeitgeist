@@ -7,7 +7,7 @@ mᵢ = PageRank(W)ᵢ
 Wᵢⱼ = t − tᵢⱼ
 ```
 
-`tᵢⱼ` is the time of the most recent collision between Gaussians `i` and `j`. It starts at zero, so before any collision the weight is the age of the run. A collision sets it to the current time and that weight drops to zero. PageRank uses damping 0.85. The resulting rank is the gravitational and inertial mass. The Gaussian width scales with the square root of mass, and the blob integrates to that mass. Changing mass does not rescale velocity.
+`tᵢⱼ` is the time of the most recent collision between Gaussians `i` and `j`. It starts at zero, so before any collision the weight is the age of the run. A collision sets it to the current time and that weight drops to zero. PageRank uses damping 0.85. The resulting rank is the gravitational and inertial mass. The standard deviation is proportional to mass. The density still integrates to that mass, so a heavier Gaussian is wider and lower. Changing mass does not rescale velocity.
 
 For each Gaussian, every other Gaussian is evaluated at its center. The Gaussian itself is sampled with a random number generator: a draw from a 2D isotropic Gaussian is uniformly distributed in height from zero up to the peak. If the other value falls under that sample, and out of the far tail, the pair collides. The impulse is proportional to the sample. An overlap potential keeps two centers from sitting on the same point, where that test goes quiet.
 
