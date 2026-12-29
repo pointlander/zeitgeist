@@ -539,7 +539,14 @@ function drawMesh() {
     stroke(vs[1], vs[2]);
     stroke(vs[2], vs[0]);
   }
-  if (tris.length < 3 && n === 2) stroke(0, 1);
+  const links = state.links || [];
+  for (let k = 0; k + 1 < links.length; k += 2) {
+    const a = links[k];
+    const b = links[k + 1];
+    if (a < 0 || b < 0 || a >= n || b >= n) continue;
+    stroke(a, b);
+  }
+  if (tris.length < 3 && links.length < 2 && n === 2) stroke(0, 1);
 }
 
 function drawFlashes() {

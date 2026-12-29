@@ -32,16 +32,34 @@ func TestPageRankUniformAndNormalized(t *testing.T) {
 	s := NewSim(7, 3)
 	s.Time = 4
 	pr, strength := s.pageRank()
+	xs := make([]float64, len(s.Bodies))
+	ys := make([]float64, len(s.Bodies))
+	for i, b := range s.Bodies {
+		xs[i], ys[i] = b.X, b.Y
+	}
+	deg := make([]int, len(s.Bodies))
+	for _, e := range s.physicsEdges(xs, ys) {
+		deg[e[0]]++
+		deg[e[1]]++
+	}
 	sum := 0.0
+	bestI := 0
+	bestS := -1.0
 	for i, p := range pr {
 		sum += p
-		if math.Abs(p-1.0/7) > 1e-9 {
-			t.Fatalf("equal ages: pr[%d] = %g", i, p)
-		}
-		wantS := 6 * 4.0
+		wantS := float64(deg[i]) * 4
 		if math.Abs(strength[i]-wantS) > 1e-9 {
 			t.Fatalf("strength[%d] = %g, want %g", i, strength[i], wantS)
 		}
+		if strength[i] > bestS {
+			bestS = strength[i]
+		}
+		if p > pr[bestI] {
+			bestI = i
+		}
+	}
+	if math.Abs(strength[bestI]-bestS) > 1e-9 {
+		t.Fatalf("highest rank is not the highest strength: pr %v strength %v", pr, strength)
 	}
 	if math.Abs(sum-1) > 1e-12 {
 		t.Fatalf("sum = %g", sum)
@@ -54,6 +72,11 @@ func TestPageRankGolden(t *testing.T) {
 	s := NewSim(3, 1)
 	s.Damping = 0.85
 	s.Time = 10
+	// One triangle, so every pair is a mesh edge. The zero-weight edge
+	// drops out of the walk and the closed form is unchanged.
+	s.Bodies[0].X, s.Bodies[0].Y = 0, 0
+	s.Bodies[1].X, s.Bodies[1].Y = 1, 0
+	s.Bodies[2].X, s.Bodies[2].Y = 0.5, 0.8
 	n := 3
 	s.Last[0*n+1], s.Last[1*n+0] = 8, 8
 	s.Last[0*n+2], s.Last[2*n+0] = 10, 10
@@ -84,6 +107,12 @@ func TestPageRankFollowsStrength(t *testing.T) {
 	}
 	s.Last[0*n+1], s.Last[1*n+0] = 0, 0   // age 20
 	s.Last[1*n+2], s.Last[2*n+1] = 19, 19 // age 1
+	// 0-1 and 1-2 sit on the mesh. Any other mesh edge has age 0.
+	s.Bodies[0].X, s.Bodies[0].Y = 0, 0
+	s.Bodies[1].X, s.Bodies[1].Y = 0.3, 0.05
+	s.Bodies[2].X, s.Bodies[2].Y = 0.6, 0
+	s.Bodies[3].X, s.Bodies[3].Y = -0.7, 0.8
+	s.Bodies[4].X, s.Bodies[4].Y = 0.15, -0.85
 
 	pr, strength := s.pageRank()
 	if !(strength[1] > strength[0] && strength[0] > strength[2]) {
@@ -166,16 +195,19 @@ func TestSigmaProportionalToMass(t *testing.T) {
 	if !(sh > sl && sl > 0) {
 		t.Fatalf("sigma(light)=%g sigma(heavy)=%g", sl, sh)
 	}
-	// Equal ages give equal mass, so every body sits at BaseR.
+	// Mesh degree varies, so equal ages no longer mean equal mass.
+	// The width still tracks whatever mass PageRank assigned.
 	s.Time = 3
 	s.updateMasses()
+	sum := 0.0
 	for i, b := range s.Bodies {
-		if math.Abs(b.Mass-mean) > 1e-9 {
-			t.Fatalf("body %d mass %g, want %g", i, b.Mass, mean)
+		sum += b.Mass
+		if math.Abs(b.R-s.Sigma(b.Mass)) > 1e-9 {
+			t.Fatalf("body %d sigma %g, want %g", i, b.R, s.Sigma(b.Mass))
 		}
-		if math.Abs(b.R-s.BaseR) > 1e-9 {
-			t.Fatalf("body %d sigma %g, want %g", i, b.R, s.BaseR)
-		}
+	}
+	if math.Abs(sum-1) > 1e-9 {
+		t.Fatalf("mass sum = %g", sum)
 	}
 }
 
@@ -305,6 +337,14 @@ func TestCollisionResetsEdge(t *testing.T) {
 	if s.Collisions != counted {
 		t.Fatalf("collisions after extra resolve = %d, want %d", s.Collisions, counted)
 	}
+	sp0 := math.Hypot(s.Bodies[0].VX, s.Bodies[0].VY)
+	sp1 := math.Hypot(s.Bodies[1].VX, s.Bodies[1].VY)
+	if sp0 < 0.05 || sp1 < 0.05 {
+		t.Fatalf("kick should leave speed, got %g and %g", sp0, sp1)
+	}
+	if s.coast[0] < s.Time || s.coast[1] < s.Time {
+		t.Fatalf("coast until %g, %g at time %g", s.coast[0], s.coast[1], s.Time)
+	}
 }
 
 func TestWallContains(t *testing.T) {
@@ -327,16 +367,70 @@ func TestWallContains(t *testing.T) {
 
 func TestLinkLengthGrowsWithAge(t *testing.T) {
 	young := linkLength(0)
-	mid := linkLength(linkAge / 2)
-	old := linkLength(linkAge)
-	if !(young < mid && mid < old) {
-		t.Fatalf("lengths young=%g mid=%g old=%g", young, mid, old)
+	mid := linkLength(8)
+	old := linkLength(40)
+	later := linkLength(200)
+	if !(young < mid && mid < old && old < later) {
+		t.Fatalf("lengths young=%g mid=%g old=%g later=%g", young, mid, old, later)
 	}
 	if math.Abs(young-linkNear) > 1e-12 {
 		t.Fatalf("a fresh link should be the short length, got %g", young)
 	}
-	if math.Abs(linkLength(linkAge*3)-1) > 1e-12 {
-		t.Fatalf("a long-quiet link should saturate at 1, got %g", linkLength(linkAge*3))
+}
+
+func TestHeldEdgeOutlivesDelaunay(t *testing.T) {
+	s := NewSim(4, 1)
+	s.Time = 10
+	xs := []float64{0, 1, 1, 0}
+	ys := []float64{0, 0, 1, 1}
+	for i := range s.Bodies {
+		s.Bodies[i].X, s.Bodies[i].Y = xs[i], ys[i]
+	}
+	first := s.physicsEdges(xs, ys)
+	if len(first) < 4 {
+		t.Fatalf("square edges %v", first)
+	}
+	has := func(edges [][2]int, a, b int) bool {
+		if a > b {
+			a, b = b, a
+		}
+		for _, e := range edges {
+			x, y := e[0], e[1]
+			if x > y {
+				x, y = y, x
+			}
+			if x == a && y == b {
+				return true
+			}
+		}
+		return false
+	}
+	xs[2], ys[2] = 3, 0.2
+	s.Time = 11
+	fresh := meshEdges(4, delaunay(xs, ys))
+	second := s.physicsEdges(xs, ys)
+	kept := 0
+	for _, e := range first {
+		if has(fresh, e[0], e[1]) {
+			continue
+		}
+		if !has(second, e[0], e[1]) {
+			t.Fatalf("edge %d-%d left the triangulation and was dropped immediately", e[0], e[1])
+		}
+		kept++
+	}
+	if kept == 0 {
+		t.Fatalf("expected an edge to leave the triangulation, first %v fresh %v", first, fresh)
+	}
+	s.Time = 10 + edgeHold + 1.1
+	third := s.physicsEdges(xs, ys)
+	for _, e := range first {
+		if has(fresh, e[0], e[1]) {
+			continue
+		}
+		if has(third, e[0], e[1]) {
+			t.Fatalf("edge %d-%d was held past %g", e[0], e[1], edgeHold)
+		}
 	}
 }
 
@@ -618,6 +712,22 @@ func writePreview(path string, s *Sim) {
 				cx+s.Bodies[j].X*scale, cy-s.Bodies[j].Y*scale,
 				color.RGBA{170, 190, 220, a})
 		}
+	}
+	for _, e := range s.Links {
+		i, j := e[0], e[1]
+		if i > j {
+			i, j = j, i
+		}
+		if drawn[[2]int{i, j}] {
+			continue
+		}
+		drawn[[2]int{i, j}] = true
+		u := s.EdgeWeight(i, j) / maxAge
+		a := uint8(40 + 160*u)
+		drawLine(img,
+			cx+s.Bodies[i].X*scale, cy-s.Bodies[i].Y*scale,
+			cx+s.Bodies[j].X*scale, cy-s.Bodies[j].Y*scale,
+			color.RGBA{170, 190, 220, a})
 	}
 	drawCircleOutline(img, cx, cy, s.WorldR*scale, color.RGBA{255, 255, 255, 40})
 	for _, b := range s.Bodies {

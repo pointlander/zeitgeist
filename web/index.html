@@ -14,11 +14,11 @@
     <p class="kicker">n-body · pagerank</p>
     <h1>Zeitgeist</h1>
   </header>
-  <p class="lede">Gaussians sit in a triangulation of the times since they last collided. A long-quiet link is a long edge. At each center, the other Gaussians are sampled, and a collision happens when that sample clears a random draw of the Gaussian there. A closer pair clears the draw more often. The kick is proportional to the sample and shoves the pair apart before the mesh pulls it back. The mass of each Gaussian is its PageRank, and its standard deviation is proportional to that mass.</p>
+  <p class="lede">Gaussians sit in a triangulation of the times since they last collided. A long-quiet link is a long edge, and it keeps growing. At each center, the other Gaussians are sampled, and a collision happens when that sample clears a random draw of the Gaussian there. A closer pair clears the draw more often. The kick is proportional to the sample. The pair coasts apart, then the mesh pulls it back. The mass of each Gaussian is its PageRank on that mesh, and its standard deviation is proportional to that mass.</p>
   <p class="formula">
     <span>m<sub>i</sub> = PageRank(W)<sub>i</sub></span>
     <span>W<sub>ij</sub> = t − t<sub>ij</sub></span>
-    <span>length<sub>ij</sub> = a + b W<sub>ij</sub></span>
+    <span>length<sub>ij</sub> = a + b log(1 + W<sub>ij</sub>)</span>
   </p>
 
   <dl class="stats">

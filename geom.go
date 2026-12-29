@@ -10,27 +10,19 @@ import (
 )
 
 const (
-	// linkNear is the embedded length of a just-collided pair, as a fraction
-	// of the oldest pair. Equal ages use the oldest length.
+	// linkNear is the rest length of a just-collided pair, before the slow
+	// logarithmic growth. The mesh scales these lengths onto the cloud.
 	linkNear = 0.48
 )
 
-// linkAge is how many seconds a quiet link takes to reach its full length.
-// Past that the length stays put, so one ancient pair does not stretch every
-// other distance.
-const linkAge = 8.0
-
-// linkLength is the relative rest length of a pair, from linkNear up to 1.
-// It grows with the time since that pair last collided and then saturates.
+// linkLength is the relative rest length of a pair. It starts at linkNear
+// and keeps growing, slowly, for the whole run. A quiet link stays longer
+// than a recent one instead of meeting it at a cap.
 func linkLength(age float64) float64 {
 	if age < 0 {
 		age = 0
 	}
-	u := age / linkAge
-	if u > 1 {
-		u = 1
-	}
-	return linkNear + (1-linkNear)*u
+	return linkNear + 0.55*math.Log1p(age)
 }
 
 // meshEdges returns each undirected edge of the triangulation once.

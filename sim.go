@@ -29,12 +29,13 @@ const (
 	// pair can collide again, so one overlap is one encounter.
 	ageKeep      = 0.55
 	encounterGap = 0.45
-	// kickTime turns the approach impulse into a short-lived offset of the
-	// place the body is chasing. kickDecay is how fast that offset fades,
-	// per second. kickCap bounds the offset.
-	kickTime  = 0.22
-	kickDecay = 2.6
-	kickCap   = 0.35
+	// coastTime is how long a body keeps the collision shove before the mesh
+	// pulls it back. edgeHold is how long an edge stays in the mesh after it
+	// leaves the Delaunay triangulation, so a quiet link can stretch.
+	coastTime = 0.45
+	edgeHold  = 3.5
+	// coastSpeed is the fastest shove, in world units per second.
+	coastSpeed = 1.5
 )
 
 // Sim places Gaussians by a triangulation of the time-link weights.
@@ -43,16 +44,16 @@ const (
 // graph. The weight of an edge is the time since that pair last collided.
 // Those weights start at zero (Last is the epoch). A collision spends part
 // of the age and keeps the rest, and the same pair waits out an encounter
-// before it can collide again. PageRank on this weighted graph is each
-// body's mass. The standard deviation is proportional to mass. The density
-// still integrates to that mass, so a heavier body is wider and its peak is
-// lower. Changing mass does not rescale velocity.
+// before it can collide again. PageRank on the mesh, not on every pair, is
+// each body's mass. The standard deviation is proportional to mass. The
+// density still integrates to that mass, so a heavier body is wider and its
+// peak is lower. Changing mass does not rescale velocity.
 //
-// The plane is not a free Newtonian space. The Delaunay mesh is the space.
-// Each of its edges relaxes toward a length that grows with that link's age.
-// A long-quiet edge lengthens and a just-collided edge shortens, and the
-// other pairs are left to the mesh. Tension is how quickly the bodies move
-// there. A collision also kicks the two bodies off those places for a moment.
+// The plane is not a free Newtonian space. The mesh is the space. Each edge
+// relaxes toward a length that keeps growing with that link's age. An edge
+// that drops out of the Delaunay triangulation is held for a few seconds so
+// a quiet link can stretch. Tension is how quickly the bodies move there,
+// after a collision has let them coast.
 //
 // A collision is a sample test. For a given Gaussian, every other Gaussian
 // is evaluated at that center. The given Gaussian is sampled with the random
@@ -60,20 +61,22 @@ const (
 // height uniformly distributed from 0 to the peak, so the sample is peak
 // times a uniform draw. If the other Gaussian's value clears that draw and
 // sits above the tail floor, the pair collides. A closer pair is taller at
-// the center, so it clears the draw more often. The impulse is the elastic
-// approach impulse scaled by that overlap as a fraction of the given peak.
+// the center, so it clears the draw more often. The shove is that overlap,
+// as a fraction of the peak, applied as a velocity along the line of
+// centers. The bodies coast, and then the mesh pulls them back.
 type Sim struct {
 	Bodies      []Body
 	Last        []float64 // Last[i*n+j] so that Time-Last is the link's age
 	Touch       []float64 // Touch[i*n+j] is the time of the latest encounter
 	Tris        [][3]int  // Delaunay triangulation of the current positions
+	Links       [][2]int  // mesh edges, including ones held after they leave the triangulation
 	Time        float64
 	G           float64 // tension: how fast bodies chase the mesh
 	pose        int     // kept for the alignment helper used by tests
 	goalX       []float64
 	goalY       []float64
-	kickX       []float64
-	kickY       []float64
+	coast       []float64 // coast[i] is the time until which body i ignores the mesh chase
+	held        []float64 // held[i*n+j] is when that edge was last in the triangulation
 	haveGoal    bool
 	gap         float64 // minimum center distance of the mesh
 	Soft        float64
@@ -183,12 +186,16 @@ func NewSim(n int, seed int64) *Sim {
 	for i := range touch {
 		touch[i] = -1e9
 	}
+	held := make([]float64, n*n)
+	for i := range held {
+		held[i] = -1
+	}
 	s := &Sim{
 		Bodies:      make([]Body, n),
 		Last:        make([]float64, n*n),
 		Touch:       touch,
-		kickX:       make([]float64, n),
-		kickY:       make([]float64, n),
+		coast:       make([]float64, n),
+		held:        held,
 		G:           0.055,
 		Soft:        0.05,
 		Restitution: 0.992,
@@ -393,13 +400,12 @@ func (s *Sim) refreshGoal() {
 	if minSep > pack {
 		minSep = pack
 	}
+	// One edge set for the whole relaxation. Rebuilding the triangulation
+	// on the moving points would drop a long edge before it can stretch.
+	edges := s.physicsEdges(xs, ys)
 	const iters = 10
 	const beta = 0.4
-	for iter := 0; iter < iters; iter++ {
-		edges := meshEdges(n, delaunay(xs, ys))
-		if len(edges) == 0 {
-			break
-		}
+	for iter := 0; iter < iters && len(edges) > 0; iter++ {
 		meanDist := 0.0
 		meanRest := 0.0
 		dists := make([]float64, len(edges))
@@ -450,15 +456,11 @@ func (s *Sim) refreshGoal() {
 	s.haveGoal = true
 }
 
-// chase moves each body toward its mesh place plus the collision kick.
-// Leftover velocity fades, and the kick itself fades, so the mesh takes
-// the body back after the shove.
+// chase moves each body toward its place on the mesh. A body that is still
+// coasting keeps the collision velocity, with a little drag, and the mesh
+// waits.
 func (s *Sim) chase(dt float64) {
-	if dt <= 0 {
-		return
-	}
-	s.decayKicks(dt)
-	if !s.haveGoal || s.G == 0 {
+	if dt <= 0 || !s.haveGoal || s.G == 0 {
 		return
 	}
 	scale := s.G / meshG0
@@ -467,11 +469,17 @@ func (s *Sim) chase(dt float64) {
 		rate = 14
 	}
 	decay := math.Exp(-embedDamp * scale * dt)
+	drag := math.Exp(-0.5 * dt)
 	const cap = 1.35
 	for i := range s.Bodies {
 		b := &s.Bodies[i]
-		vx := rate * (s.goalX[i] + s.kickX[i] - b.X)
-		vy := rate * (s.goalY[i] + s.kickY[i] - b.Y)
+		if i < len(s.coast) && s.Time < s.coast[i] {
+			b.VX *= drag
+			b.VY *= drag
+			continue
+		}
+		vx := rate * (s.goalX[i] - b.X)
+		vy := rate * (s.goalY[i] - b.Y)
 		sp := math.Hypot(vx, vy)
 		if sp > cap {
 			vx *= cap / sp
@@ -479,33 +487,6 @@ func (s *Sim) chase(dt float64) {
 		}
 		b.VX = vx + (b.VX-vx)*decay
 		b.VY = vy + (b.VY-vy)*decay
-	}
-}
-
-// decayKicks fades the collision offsets. It runs even when tension is
-// zero so a kick cannot linger for the whole run.
-func (s *Sim) decayKicks(dt float64) {
-	if dt <= 0 || len(s.kickX) == 0 {
-		return
-	}
-	d := math.Exp(-kickDecay * dt)
-	for i := range s.kickX {
-		s.kickX[i] *= d
-		s.kickY[i] *= d
-	}
-}
-
-// addKick shifts the place body i is chasing, and limits the total offset.
-func (s *Sim) addKick(i int, dx, dy float64) {
-	if i < 0 || i >= len(s.kickX) {
-		return
-	}
-	s.kickX[i] += dx
-	s.kickY[i] += dy
-	sp := math.Hypot(s.kickX[i], s.kickY[i])
-	if sp > kickCap {
-		s.kickX[i] *= kickCap / sp
-		s.kickY[i] *= kickCap / sp
 	}
 }
 
@@ -519,11 +500,53 @@ func (s *Sim) layoutMesh() {
 		ys[i] = b.Y
 	}
 	s.Tris = delaunay(xs, ys)
+	s.Links = s.physicsEdges(xs, ys)
+}
+
+// physicsEdges is the Delaunay mesh plus any edge that left it within
+// edgeHold. Fresh edges are stamped at the current time. The returned set
+// is what the relaxation, the drawing, and PageRank share.
+func (s *Sim) physicsEdges(xs, ys []float64) [][2]int {
+	n := len(xs)
+	if n < 2 || len(ys) != n {
+		return nil
+	}
+	if len(s.held) != n*n {
+		s.held = make([]float64, n*n)
+		for i := range s.held {
+			s.held[i] = -1
+		}
+	}
+	fresh := meshEdges(n, delaunay(xs, ys))
+	seen := make([]bool, n*n)
+	for _, e := range fresh {
+		a, b := e[0], e[1]
+		if a > b {
+			a, b = b, a
+		}
+		s.held[a*n+b] = s.Time
+		s.held[b*n+a] = s.Time
+		seen[a*n+b] = true
+	}
+	out := make([][2]int, 0, len(fresh)+8)
+	out = append(out, fresh...)
+	for a := 0; a < n; a++ {
+		for b := a + 1; b < n; b++ {
+			if seen[a*n+b] {
+				continue
+			}
+			when := s.held[a*n+b]
+			if when >= 0 && s.Time-when <= edgeHold {
+				out = append(out, [2]int{a, b})
+			}
+		}
+	}
+	return out
 }
 
 // resolveContacts samples every Gaussian against the others. A hit spends
-// part of that link's age once per encounter. When the centers are
-// approaching, the same hit kicks them off the mesh for a short time.
+// part of that link's age once per encounter and shoves the pair apart.
+// They coast for coastTime before the mesh chase takes the velocity back.
 func (s *Sim) resolveContacts(stamp bool) {
 	if !stamp || s.rng == nil {
 		return
@@ -559,11 +582,23 @@ func (s *Sim) resolveContacts(stamp bool) {
 			}
 			nx, ny := dx/dist, dy/dist
 			// The mesh chase keeps approach speeds tiny, so the shove is the
-			// overlap itself. A deeper overlap pushes the pair farther off
-			// the edge, and the offset fades after the encounter.
-			shove := prop * 0.85
-			s.addKick(i, -nx*shove, -ny*shove)
-			s.addKick(j, nx*shove, ny*shove)
+			// overlap itself, as a separating velocity.
+			shove := prop * coastSpeed
+			bi.VX -= nx * shove
+			bi.VY -= ny * shove
+			bj.VX += nx * shove
+			bj.VY += ny * shove
+			capSpeed(bi, coastSpeed)
+			capSpeed(bj, coastSpeed)
+			if len(s.coast) == n {
+				until := s.Time + coastTime
+				if s.coast[i] < until {
+					s.coast[i] = until
+				}
+				if s.coast[j] < until {
+					s.coast[j] = until
+				}
+			}
 			s.spendAge(i, j)
 			s.Touch[idx] = s.Time
 			s.Touch[jdx] = s.Time
@@ -626,25 +661,41 @@ func (s *Sim) updateMasses() {
 	}
 }
 
-// pageRank is weighted PageRank on the collision-age graph.
-// The walk leaves j along edge j→i with probability proportional to the
-// edge weight. A node whose incident weights are all zero is dangling and
-// teleports uniformly. The returned vector sums to one.
+// capSpeed limits a body's speed to limit.
+func capSpeed(b *Body, limit float64) {
+	sp := math.Hypot(b.VX, b.VY)
+	if sp > limit && sp > 0 {
+		b.VX *= limit / sp
+		b.VY *= limit / sp
+	}
+}
+
+// pageRank is weighted PageRank on the mesh: the Delaunay edges plus the
+// edges still held after they left the triangulation. A pair that is not on
+// that mesh does not carry the walk. The walk leaves j along edge j→i with
+// probability proportional to the edge weight. A node whose incident weights
+// are all zero is dangling and teleports uniformly. The returned vector
+// sums to one.
 func (s *Sim) pageRank() ([]float64, []float64) {
 	n := len(s.Bodies)
 	weights := make([]float64, n*n)
 	strength := make([]float64, n)
-	for i := 0; i < n; i++ {
-		for j := i + 1; j < n; j++ {
-			age := s.Time - s.Last[i*n+j]
-			if age < 0 {
-				age = 0
-			}
-			weights[i*n+j] = age
-			weights[j*n+i] = age
-			strength[i] += age
-			strength[j] += age
+	xs := make([]float64, n)
+	ys := make([]float64, n)
+	for i, b := range s.Bodies {
+		xs[i] = b.X
+		ys[i] = b.Y
+	}
+	for _, e := range s.physicsEdges(xs, ys) {
+		i, j := e[0], e[1]
+		age := s.Time - s.Last[i*n+j]
+		if age <= 0 {
+			continue
 		}
+		weights[i*n+j] = age
+		weights[j*n+i] = age
+		strength[i] += age
+		strength[j] += age
 	}
 
 	pr := make([]float64, n)
@@ -748,6 +799,7 @@ type frame struct {
 	Bodies      []bodyFrame `json:"bodies"`
 	Last        []float64   `json:"last"`
 	Tris        []int       `json:"tris"`
+	Links       []int       `json:"links"`
 }
 
 func (s *Sim) frame() frame {
@@ -766,9 +818,13 @@ func (s *Sim) frame() frame {
 		Bodies:      make([]bodyFrame, n),
 		Last:        make([]float64, n*(n-1)/2),
 		Tris:        make([]int, 0, len(s.Tris)*3),
+		Links:       make([]int, 0, len(s.Links)*2),
 	}
 	for _, t := range s.Tris {
 		f.Tris = append(f.Tris, t[0], t[1], t[2])
+	}
+	for _, e := range s.Links {
+		f.Links = append(f.Links, e[0], e[1])
 	}
 	for i, b := range s.Bodies {
 		f.Bodies[i] = bodyFrame{X: b.X, Y: b.Y, VX: b.VX, VY: b.VY, M: b.Mass, R: b.R, S: b.Strength}
